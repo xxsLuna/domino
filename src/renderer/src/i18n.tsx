@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { setTranslator } from '@core/ui/i18n'
 import { MESSAGES, type Lang } from './i18nMessages'
 
 export type { Lang }
@@ -60,6 +61,10 @@ export function t(key: string, params?: Record<string, string | number>): string
     Object.hasOwn(params, name) ? String(params[name]) : m
   )
 }
+
+// Core UI components (Form/Table/List) live outside the renderer but must
+// speak the same language: hand them the active translator once.
+setTranslator(t)
 
 interface I18nValue {
   lang: Lang

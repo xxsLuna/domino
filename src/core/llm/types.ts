@@ -160,36 +160,37 @@ export interface LLMAdapter {
 export const PROVIDER_META: Record<
   ProviderId,
   {
-    label: string
+    /** i18n key: core has no UI language, the renderer translates the label. */
+    labelKey: string
     endpoint: string
     defaultBaseUrl: string
     defaultModel: string
     keyHint: string
-    note: string
+    noteKey: string
   }
 > = {
   chat_completions: {
-    label: 'Chat Completions (OpenAI 호환)',
+    labelKey: 'set.providerChat',
     endpoint: '/chat/completions',
     defaultBaseUrl: 'https://api.openai.com/v1',
     defaultModel: 'gpt-4o-mini',
     keyHint: 'sk-...',
-    note: 'OpenAI · OpenRouter · Groq · LM Studio · Ollama(http://127.0.0.1:11434/v1) 등 Base URL만 바꿔 연결됩니다.'
+    noteKey: 'set.providerChatNote'
   },
   responses: {
-    label: 'Responses (OpenAI)',
+    labelKey: 'set.providerResponses',
     endpoint: '/responses',
     defaultBaseUrl: 'https://api.openai.com/v1',
     defaultModel: 'gpt-4o-mini',
     keyHint: 'sk-...',
-    note: 'OpenAI Responses API를 직접 사용하는 서비스.'
+    noteKey: 'set.providerResponsesNote'
   },
   anthropic: {
-    label: 'Anthropic Messages',
+    labelKey: 'set.providerAnthropic',
     endpoint: '/v1/messages',
     defaultBaseUrl: 'https://api.anthropic.com',
     defaultModel: 'claude-sonnet-4-5',
     keyHint: 'sk-ant-...',
-    note: 'Claude 공식 API 및 Anthropic Messages 호환 게이트웨이.'
+    noteKey: 'set.providerAnthropicNote'
   }
 }

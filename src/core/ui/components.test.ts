@@ -26,6 +26,25 @@ import {
   toColumns
 } from './components'
 import type { CardNode } from '../spec'
+import { setTranslator } from './i18n'
+
+// The components read their chrome through the renderer-installed translator.
+// Install a small Korean map here so these DOM assertions keep testing the
+// same visible labels without booting the whole renderer.
+setTranslator((key, params) => {
+  const ko: Record<string, string> = {
+    'ui.form.save': '저장',
+    'ui.empty.noData': 'No data',
+    'ui.empty.noItems': 'No items',
+    'ui.progress': 'Progress',
+    'common.cancel': '취소',
+    'common.close': 'Dismiss'
+  }
+  const raw = ko[key] ?? key
+  return params
+    ? raw.replace(/\{(\w+)\}/g, (m, name) => (name in params ? String(params[name]) : m))
+    : raw
+})
 
 const render = <P extends object>(c: ComponentType<P>, props: P): string =>
   renderToStaticMarkup(createElement(c, props))

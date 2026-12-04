@@ -38,7 +38,7 @@ test.describe('language & management', () => {
     await expect(banner.getByRole('button', { name: '변경' })).toBeVisible()
 
     // Dismissing is final for this open — later screen settles must not nag.
-    await banner.getByRole('button', { name: 'Dismiss' }).click()
+    await banner.getByRole('button', { name: '닫기' }).click()
     await expect(banner).toHaveCount(0)
     await page.waitForTimeout(1_500)
     await expect(banner).toHaveCount(0)
@@ -91,7 +91,7 @@ test.describe('per-domino LLM override', () => {
     await expect(page.locator('.runtime-banner').first()).toBeVisible({ timeout: 25_000 })
     // The language offer banner sits above the app bar — dismiss it so it can
     // never shadow the settings button.
-    await page.locator('.runtime-banner').getByRole('button', { name: 'Dismiss' }).click()
+    await page.locator('.runtime-banner').getByRole('button', { name: '닫기' }).click()
 
     await page.getByRole('button', { name: '설정' }).click()
     await expect(page.locator('[role="dialog"][aria-label="설정"]')).toBeVisible({ timeout: 15_000 })

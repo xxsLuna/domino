@@ -15,7 +15,7 @@ test.describe('share link', () => {
     await expect(page.locator('.runtime')).toBeVisible({ timeout: 25_000 })
 
     const offer = page.locator('.runtime-banner')
-    if (await offer.count()) await offer.getByRole('button', { name: 'Dismiss' }).click()
+    if (await offer.count()) await offer.getByRole('button', { name: '닫기' }).click()
 
     await page.getByRole('button', { name: '링크 복사' }).click()
     await expect(page.locator('.result-toast')).toContainText('공유 링크를 복사했습니다', {

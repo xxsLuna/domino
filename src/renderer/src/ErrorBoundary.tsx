@@ -1,4 +1,16 @@
 import { Component, type ReactNode } from 'react'
+import { t } from './i18n'
+
+/** The boundary must survive whatever crashed the tree, i18n included: a
+ *  failed lookup falls back to plain English rather than throwing again. */
+function safeT(key: string, fallback: string): string {
+  try {
+    const msg = t(key)
+    return msg === key ? fallback : msg
+  } catch {
+    return fallback
+  }
+}
 
 /**
  * Last line of defense against the white screen.
@@ -10,8 +22,9 @@ import { Component, type ReactNode } from 'react'
  * navigation, sidebar, edit — stays alive.
  *
  * The boundary is keyed by page version by its users: navigating or editing
- * remounts it, so a fixed screen comes back without a reload. Text is
- * hardcoded (this component must not depend on anything that can crash).
+ * remounts it, so a fixed screen comes back without a reload. Text goes
+ * through a guarded translator (see safeT) so a crash in i18n itself cannot
+ * take the last-resort screen down with it.
  */
 
 interface Props {
@@ -58,9 +71,11 @@ export class ErrorBoundary extends Component<Props, State> {
           <div style={{ fontWeight: 700, fontSize: 15 }}>{this.props.label}</div>
         ) : null}
         <div style={{ fontSize: 14, opacity: 0.9 }}>
-          이 화면을 그리는 중 문제가 발생했습니다
+          {safeT('crash.title', 'Something went wrong while drawing this screen')}
           <br />
-          <span style={{ opacity: 0.7 }}>This screen failed to render — the rest of the app still works.</span>
+          <span style={{ opacity: 0.7 }}>
+            {safeT('crash.desc', 'This screen failed, but the rest of the app still works.')}
+          </span>
         </div>
         <div
           style={{
@@ -79,14 +94,14 @@ export class ErrorBoundary extends Component<Props, State> {
             onClick={() => this.setState({ error: null })}
             style={{ padding: '8px 14px', borderRadius: 8, cursor: 'pointer' }}
           >
-            다시 시도
+            {safeT('rt.retry', 'Retry')}
           </button>
           <button
             type="button"
             onClick={() => window.location.reload()}
             style={{ padding: '8px 14px', borderRadius: 8, cursor: 'pointer' }}
           >
-            앱 새로 고침
+            {safeT('crash.reload', 'Reload app')}
           </button>
         </div>
       </div>

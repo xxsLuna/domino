@@ -370,7 +370,7 @@ export function PageGraphDialog({
       variant="blur"
     >
       <Modal.Container size="lg" placement="center" scroll="inside">
-        <Modal.Dialog aria-label="페이지 관계도">
+        <Modal.Dialog aria-label={t('graph.title')}>
           <Modal.CloseTrigger />
           <Modal.Header>
             <Modal.Heading>{t('graph.title')}</Modal.Heading>
