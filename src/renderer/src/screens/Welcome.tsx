@@ -127,7 +127,7 @@ export function Welcome({
               value={url}
               onChange={setUrl}
               isDisabled={busy}
-              aria-label="domino URL"
+              aria-label={t('welcome.urlAria')}
               variant="secondary"
             >
               <InputGroup variant="secondary" fullWidth>

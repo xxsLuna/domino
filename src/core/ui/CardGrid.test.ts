@@ -8,6 +8,7 @@ import { setTranslator } from './i18n'
 setTranslator((key, params) => {
   const ko: Record<string, string> = {
     'ui.empty.noItems': 'No items',
+    'ui.pager.label': 'Pagination',
     'ui.table.capped': '렌더링 상한으로 처음 {shown}행만 표시합니다 (전체 {total}행)',
     'ui.list.capped': '렌더링 상한으로 처음 {shown}개만 표시합니다 (전체 {total}개)'
   }
