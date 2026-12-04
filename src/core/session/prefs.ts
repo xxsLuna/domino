@@ -5,7 +5,8 @@ import { sourceKey } from './registry'
 
 /**
  * Preferences persisted through a platform KeyValueStorage
- * (Electron: safeStorage-secured file; Web/Android: localStorage).
+ * (Electron: safeStorage-secured file — or session-only memory while the OS
+ * keyring is unavailable; Web/Android: localStorage / Keystore).
  */
 
 export interface KeyValueStorage {

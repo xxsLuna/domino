@@ -10,6 +10,12 @@ export interface SecureStore {
   entries(): Promise<Array<[string, string]>>
   /** Several keys in one round trip (boot reads dozens of page blobs). */
   getMany(keys: string[]): Promise<Array<string | null>>
+  /**
+   * Secret-persistence status: false in `encryptionAvailable` means a saved
+   * key is kept for this session only (no OS keyring), and `unencryptedKeys`
+   * names keys an older build left on disk as `plain:…`.
+   */
+  keyStatus(): Promise<{ encryptionAvailable: boolean; unencryptedKeys: string[] }>
   /** Write everything the main process still holds in memory. */
   flush(): Promise<void>
   /** Told when the main process failed to write a key (disk full, permissions). */
@@ -52,6 +58,7 @@ const bridge: DominoBridge = {
     remove: (key) => ipcRenderer.invoke('secure:remove', key),
     entries: () => ipcRenderer.invoke('secure:entries'),
     getMany: (keys) => ipcRenderer.invoke('secure:getMany', keys),
+    keyStatus: () => ipcRenderer.invoke('secure:key-status'),
     flush: () => ipcRenderer.invoke('secure:flush'),
     onError: (cb) => {
       const listener = (_e: IpcRendererEvent, key: string, message: string): void =>

@@ -167,6 +167,10 @@ const ko = {
   'set.save': '저장',
   'set.saved': '저장됨',
   'set.saveFail': '설정을 저장하지 못했습니다: {msg}',
+  'set.keySessionOnly':
+    'OS 키체인을 사용할 수 없어 이 키를 저장해도 이번 실행 동안만 유지되고, 종료하면 사라집니다. OS 키링을 설정하면(또는 키체인을 지원하는 기기를 사용하면) 키가 안전하게 저장됩니다.',
+  'set.keyLegacyPlain':
+    '이전 버전이 이 키를 암호화하지 않은 채 디스크에 저장했습니다 — 계속 동작하지만 보호되지는 않습니다. OS 키체인을 사용할 수 있는 상태에서 다시 저장하면 암호화됩니다.',
   'set.partScreens': '화면 캐시',
   'set.partViews': '마지막 화면',
   'set.partHistory': '기록',
@@ -490,6 +494,10 @@ const en: Record<MessageKey, string> = {
   'set.save': 'Save',
   'set.saved': 'Saved',
   'set.saveFail': 'Could not save settings: {msg}',
+  'set.keySessionOnly':
+    'The OS keychain is unavailable — a saved key is kept for this session only and is gone when you quit. Set up the OS keyring (or use a machine with keychain support) to keep it.',
+  'set.keyLegacyPlain':
+    'An older version saved this key on disk unencrypted — it still works, but anyone who can read the file sees it. Save it again with the OS keychain available to protect it.',
   'set.partScreens': 'screen cache',
   'set.partViews': 'last view',
   'set.partHistory': 'history',
@@ -801,6 +809,10 @@ const zh: Record<MessageKey, string> = {
   'set.save': '保存',
   'set.saved': '已保存',
   'set.saveFail': '保存设置失败：{msg}',
+  'set.keySessionOnly':
+    '系统钥匙串不可用 — 保存的密钥仅在本次运行期间有效，退出后即被清除。配置系统钥匙串（或使用支持钥匙串的设备）后即可安全保存。',
+  'set.keyLegacyPlain':
+    '旧版本曾将此密钥未加密地存于磁盘 — 仍可正常使用，但任何能读取该文件的人都能看到它。在系统钥匙串可用时重新保存即可加密。',
   'set.partScreens': '画面缓存',
   'set.partViews': '最后视图',
   'set.partHistory': '历史',
@@ -1108,6 +1120,10 @@ const ja: Record<MessageKey, string> = {
   'set.save': '保存',
   'set.saved': '保存しました',
   'set.saveFail': '設定を保存できませんでした：{msg}',
+  'set.keySessionOnly':
+    'OS キーチェーンを利用できないため、このキーを保存してもこのセッション中だけ保持され、終了すると消えます。OS キーリングを設定するか、キーチェーン対応の端末を使えば安全に保存できます。',
+  'set.keyLegacyPlain':
+    '古いバージョンがこのキーを暗号化せずにディスクへ保存しました — 引き続き使えますが、ファイルを読める人には見えます。OS キーチェーンが使える状態で再保存すると暗号化されます。',
   'set.partScreens': '画面キャッシュ',
   'set.partViews': '最後の表示',
   'set.partHistory': '履歴',
@@ -1429,6 +1445,10 @@ const ru: Record<MessageKey, string> = {
   'set.save': 'Сохранить',
   'set.saved': 'Сохранено',
   'set.saveFail': 'Не удалось сохранить настройки: {msg}',
+  'set.keySessionOnly':
+    'Связка ключей ОС недоступна — сохранённый ключ живёт только до выхода из приложения. Настройте связку ключей ОС (или используйте устройство с её поддержкой), чтобы сохранить его надёжно.',
+  'set.keyLegacyPlain':
+    'Старая версия сохранила этот ключ на диске без шифрования — он работает, но доступен всем, кто читает файл. Сохраните его заново при доступной связке ключей, чтобы зашифровать.',
   'set.partScreens': 'кэш экранов',
   'set.partViews': 'последний вид',
   'set.partHistory': 'история',
