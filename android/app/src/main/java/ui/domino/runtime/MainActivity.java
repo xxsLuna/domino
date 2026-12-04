@@ -9,6 +9,9 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // App-owned plugin reading "Open with" documents (content://… streams);
+        // it must be registered before super.onCreate() builds the bridge.
+        registerPlugin(DominoDocumentPlugin.class);
         // Draw behind the status/navigation bars; the web app pads itself with
         // the safe-area insets Capacitor's SystemBars plugin provides.
         // Bars start DARK (light icons, transparent): auto-detection keyed off

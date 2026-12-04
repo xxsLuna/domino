@@ -7,7 +7,8 @@ import { clearCachedText, getCachedText, putCachedText } from '@core/session/reg
 import { httpFetch, readTextCapped } from '@core/net'
 import { assertBackendTarget, remoteTargetError } from '@core/net/external'
 import { fetchGuarded, TargetBlockedError } from '@core/net/targets'
-import { getStorage, isElectron } from './platform'
+import { getStorage, isElectron, isNativeMobile } from './platform'
+import { isNativeDocumentUrl, readNativeDocument, type NativeDocument } from './nativeDocument'
 
 export { OpenCancelledError } from '@core/session/openConsent'
 
@@ -81,6 +82,15 @@ export async function loadDominoText(source: DominoSource): Promise<string> {
 async function loadUrl(raw: string): Promise<string> {
   const url = raw.trim()
 
+  // Android document hand-off ("Open with", mail attachment): a content://…
+  // (or file://…) stream read through the native shell. This must come before
+  // the bare-host fallback below, which would otherwise rewrite the URI into
+  // the nonsense domino://content://… and fetch a host called "content".
+  if (isNativeDocumentUrl(url)) {
+    if (!isNativeMobile()) throw new DominoLoadError(t('load.desktopOnly'))
+    return loadNativeDocument(url)
+  }
+
   if (url.startsWith('domino://')) {
     // Inline payload: domino://<name>?c=<urlencoded content>
     try {
@@ -114,7 +124,37 @@ async function loadUrl(raw: string): Promise<string> {
 }
 
 /** Remote .domino files are small text; cap and time-box the fetch. */
-const MAX_DOMINO_CHARS = 4_000_000
+export const MAX_DOMINO_CHARS = 4_000_000
+
+/** What a handed-over document must be called to get parsed at all. */
+const DOMINO_NAME = /\.domino$/i
+
+/**
+ * A document handed over by another app on Android: the native shell reads
+ * the stream (capped at MAX_DOMINO_CHARS bytes on the way in), and a file
+ * whose name is not *.domino gets the polite refusal — `.domino` has no
+ * registered MIME type, so the intent filter also catches other text files
+ * and this is where they are turned away, before any parsing is attempted.
+ */
+async function loadNativeDocument(url: string): Promise<string> {
+  let doc: NativeDocument
+  try {
+    doc = await readNativeDocument(url, MAX_DOMINO_CHARS)
+  } catch (err) {
+    const msg = (err as Error).message ?? String(err)
+    if (msg.includes('TOO_BIG')) {
+      throw new DominoLoadError(t('load.tooBigUrl', { max: MAX_DOMINO_CHARS, url }))
+    }
+    throw new DominoLoadError(t('load.docFail', { msg }))
+  }
+  if (!DOMINO_NAME.test(doc.name)) {
+    throw new DominoLoadError(t('load.notDomino', { name: doc.name }))
+  }
+  if (doc.text.length >= MAX_DOMINO_CHARS) {
+    throw new DominoLoadError(t('load.tooBigUrl', { max: MAX_DOMINO_CHARS, url }))
+  }
+  return doc.text
+}
 
 async function fetchRemote(url: string): Promise<string> {
   let res: Response

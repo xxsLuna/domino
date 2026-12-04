@@ -213,6 +213,7 @@ import { isModalPresentation } from '@core/ui/presentation'
 import { loadDominoText, type LoadedDomino } from '../loadDomino'
 import { humanLlmError, type BannerError } from '../llmError'
 import { useBackHandler } from '../backStack'
+import { saveDominoFile } from '../exportDomino'
 import { flushStorage, getStorage, onAppHidden, onQuitFlush, onStorageError } from '../platform'
 import { PageGraphDialog } from './PageGraphDialog'
 import { activeLang, LANG_ENGLISH, LANG_NATIVE, t, type Lang } from '../i18n'
@@ -4346,15 +4347,12 @@ export function Runtime({
 
   /**
    * Download a .domino text (the export chooser's both variants land here).
+   * On Android this writes the file and opens the share sheet — the WebView
+   * drops blob downloads (see exportDomino).
    */
   const downloadDomino = useCallback(
-    (text: string, suffix = ''): void => {
-      const blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
-      const a = document.createElement('a')
-      a.href = URL.createObjectURL(blob)
-      a.download = `${loaded.name || 'app'}${suffix}.domino`
-      a.click()
-    },
+    (text: string, suffix = ''): Promise<void> =>
+      saveDominoFile(`${loaded.name || 'app'}${suffix}`, text),
     [loaded.name]
   )
 
@@ -4398,7 +4396,7 @@ export function Runtime({
             (await getCachedText(storage, loaded.source)) ??
             (await loadDominoText(loaded.source))
           if (!withScreens) {
-            downloadDomino(text)
+            await downloadDomino(text)
             return
           }
           const known = knownRef.current
@@ -4425,7 +4423,7 @@ export function Runtime({
               'Anyone opening this file can run the app as-is, with no LLM or API key.'
             ]
           )
-          downloadDomino(out, '-app')
+          await downloadDomino(out, '-app')
         } catch {
           setError({ message: t('rt.exportFail') })
         }

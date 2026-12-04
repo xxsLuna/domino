@@ -131,9 +131,11 @@ export function App(): React.JSX.Element {
     bridge.onOpenFile((filePath) => void openSource({ type: 'file', path: filePath }))
   }, [openSource, storage])
 
-  // Android/iOS deep links: domino://… arrives through the intent-filter and
-  // opens via the same path as files and drops — loadDomino decodes or
-  // rewrites the URL (inline ?c= payloads and hosted .domino files alike).
+  // Android/iOS deep links and document hand-offs: domino://… and the
+  // content://… of an "Open with" intent arrive through the intent filters
+  // (onNewIntent; the App plugin retains the cold-start one) and open via the
+  // same path as files and drops — loadDomino decodes inline ?c= payloads,
+  // fetches hosted .domino files, and reads content:// streams natively.
   useEffect(() => {
     if (!isNativeMobile()) return
     let live = true
