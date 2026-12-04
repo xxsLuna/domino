@@ -483,10 +483,14 @@ if (!gotLock) {
     // Secrets stay encrypted in secure-store.json; bulk per-domino data lives
     // in one small file per key (see kvStore.ts). Everything is served from
     // memory, writes are debounced and flushed before quit.
+    // Test-only: DOMINO_NO_KEYRING=1 simulates a machine whose OS keyring is
+    // unusable (the store then keeps secrets session-only; see kvStore.set),
+    // so the refusal path can be exercised without touching the real keychain.
+    const keyringForcedOff = process.env['DOMINO_NO_KEYRING'] === '1'
     const kv = new KvStore({
       dir: app.getPath('userData'),
       cipher: {
-        available: () => safeStorage.isEncryptionAvailable(),
+        available: () => !keyringForcedOff && safeStorage.isEncryptionAvailable(),
         encrypt: (value) => safeStorage.encryptString(value).toString('base64'),
         decrypt: (stored) => safeStorage.decryptString(Buffer.from(stored, 'base64'))
       },
@@ -531,6 +535,13 @@ if (!gotLock) {
       if (typeof key !== 'string') throw new Error('invalid secure store key')
       if (quitStarted) return kv.remove(key).then(() => kv.flush())
       return kv.remove(key)
+    })
+
+    // Can a saved secret be encrypted at all right now, and does the disk
+    // still hold an unencrypted one? Settings shows a warning line from this.
+    ipcMain.handle('secure:key-status', (e) => {
+      requireTrusted(e.sender)
+      return kv.keyStatus()
     })
 
     // Every [key, value] — the storage-management settings use it to compute

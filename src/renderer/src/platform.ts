@@ -19,8 +19,20 @@ interface SecureStore {
   entries?(): Promise<Array<[string, string]>>
   getMany?(keys: string[]): Promise<Array<string | null>>
   flush?(): Promise<void>
+  keyStatus?(): Promise<KeyStorageStatus>
   onError?(cb: (key: string, message: string) => void): () => void
   onFlushRequest?(cb: () => Promise<void>): () => void
+}
+
+/**
+ * Desktop secret-persistence status (mirrors `KeyStatus` in the main-process
+ * kvStore). `encryptionAvailable: false` means a saved key is kept for this
+ * session only; `unencryptedKeys` names keys an older build left on disk as
+ * `plain:…` — readable, but not protected.
+ */
+export interface KeyStorageStatus {
+  encryptionAvailable: boolean
+  unencryptedKeys: string[]
 }
 
 interface DominoBridge {
@@ -327,6 +339,22 @@ export function getStorage(): KeyValueStorage {
     cached = withQuotaRelief(localStorageAdapter(), emitStorageError)
   }
   return cached
+}
+
+/**
+ * Desktop only: whether a saved secret can be encrypted at all right now,
+ * and whether an older build left one unencrypted on disk. Null outside
+ * Electron — web (localStorage by design) and Android (Keystore) have no
+ * such failure to report and keep their existing behaviour.
+ */
+export async function getKeyStorageStatus(): Promise<KeyStorageStatus | null> {
+  const secure = window.dominoBridge?.secure
+  if (!secure?.keyStatus) return null
+  try {
+    return await secure.keyStatus()
+  } catch {
+    return null // a status line is never worth breaking Settings over
+  }
 }
 
 /**

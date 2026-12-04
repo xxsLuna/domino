@@ -13,6 +13,11 @@ import { join } from 'node:path'
  * - Everything lives in memory after one lazy load; gets never touch disk.
  * - Secrets (BYOK keys, per-domino LLM overrides, auth tokens) stay in the
  *   encrypted `secure-store.json`, written compactly on a short debounce.
+ *   When the OS cipher is NOT available the store refuses to write a secret
+ *   in plaintext (a user believes the keychain protects it): the value lives
+ *   in memory for this session only and `keyStatus()` reports the situation
+ *   so the UI can say so. A legacy `plain:…` value from an older build keeps
+ *   working (read, reported, never rewritten).
  * - Everything else is bulk: one small file per key under `kv/`, written on
  *   its own debounce, so a history write rewrites only the history. Every
  *   bulk value is encrypted whenever the OS cipher is available — views,
@@ -38,6 +43,14 @@ export interface Cipher {
   encrypt(value: string): string
   /** base64 ciphertext → plain (throws when it can't) */
   decrypt(stored: string): string
+}
+
+/** What the renderer needs to know about secret persistence (Settings). */
+export interface KeyStatus {
+  /** False when the OS cipher can't encrypt: a saved secret lives for this session only. */
+  encryptionAvailable: boolean
+  /** Secret keys an older build left on disk unencrypted (`plain:…`). */
+  unencryptedKeys: string[]
 }
 
 export interface KvStoreOptions {
@@ -91,9 +104,17 @@ interface BulkFile {
 }
 
 export class KvStore {
-  /** secret key → stored form (`plain:…` or base64 ciphertext). */
+  /** secret key → stored form (base64 ciphertext; legacy builds also wrote `plain:…`). */
   private secrets = new Map<string, string>()
+  /**
+   * Secret key → plain value. A read cache, and the sole home of secrets set
+   * while the OS cipher was unavailable: those are never written to disk
+   * (plaintext would promise a protection the OS keyring is not providing),
+   * so they simply live here for the rest of the session.
+   */
   private readonly secretPlain = new Map<string, string>()
+  /** Legacy `plain:…` secrets on load are reported once, through `log`. */
+  private legacyPlainWarned = false
   /** bulk key → plain value. */
   private readonly bulk = new Map<string, string>()
   private loaded: Promise<void> | null = null
@@ -190,7 +211,18 @@ export class KvStore {
     for (const [key, stored] of Object.entries(data)) {
       if (typeof stored !== 'string') continue
       if (isSecretKey(key)) {
-        if (!this.secrets.has(key) && !this.removedSecrets.has(key)) this.secrets.set(key, stored)
+        // In-memory wins (newer), including session-only secrets: a disk copy
+        // of a key set without a cipher is exactly the stale value that was
+        // dropped on disk, and must not resurrect.
+        const inMemory = this.secrets.has(key) || this.secretPlain.has(key)
+        if (!inMemory && !this.removedSecrets.has(key)) this.secrets.set(key, stored)
+        if (stored.startsWith('plain:') && !this.legacyPlainWarned) {
+          this.legacyPlainWarned = true
+          // Older builds wrote this prefix when the OS cipher was missing.
+          // The value keeps working (decode strips it); `keyStatus` tells the
+          // UI so the user is warned, and it is never rewritten here.
+          this.opts.log?.(`secure store holds a legacy unencrypted secret (${key})`)
+        }
         continue
       }
       // Migration: bulk data that older builds kept in the secure file.
@@ -241,6 +273,8 @@ export class KvStore {
 
   /** Stored secret form → plain (null when it can't be decrypted). */
   private decode(stored: string): string | null {
+    // A legacy `plain:` value (older build, no cipher) keeps working: strip
+    // the marker and hand back the key — the user is warned, not orphaned.
     if (stored.startsWith('plain:')) return stored.slice(6)
     if (!this.opts.cipher.available()) return stored
     try {
@@ -250,8 +284,14 @@ export class KvStore {
     }
   }
 
+  /**
+   * Plain → stored form. Only ever called with the cipher available: an
+   * unavailable cipher means the secret is kept session-only instead (see
+   * `set`) — the old `plain:` write path would have left a BYOK key readable
+   * on disk while the user believed the keychain protected it.
+   */
   private encode(value: string): string {
-    return this.opts.cipher.available() ? this.opts.cipher.encrypt(value) : `plain:${value}`
+    return this.opts.cipher.encrypt(value)
   }
 
   async get(key: string): Promise<string | null> {
@@ -278,10 +318,19 @@ export class KvStore {
   async set(key: string, value: string): Promise<void> {
     await this.load()
     if (isSecretKey(key)) {
-      this.secrets.set(key, this.encode(value))
+      if (this.opts.cipher.available()) {
+        this.secrets.set(key, this.encode(value))
+        this.secretsDirty = true
+      } else {
+        // No OS cipher: refuse to write the secret in plaintext. The value
+        // lives in `secretPlain` for this session (every read of it — this
+        // one and the app's own API calls — answers from there), and any
+        // older stored copy is dropped so a stale key cannot resurface on
+        // the next start claiming to be protected.
+        if (this.secrets.delete(key)) this.secretsDirty = true
+      }
       this.secretPlain.set(key, value)
       this.removedSecrets.delete(key)
-      this.secretsDirty = true
     } else {
       this.bulk.set(key, value)
       this.dirtyBulk.add(key)
@@ -308,12 +357,30 @@ export class KvStore {
   async entries(): Promise<Array<[string, string]>> {
     await this.load()
     const out: Array<[string, string]> = []
-    for (const key of this.secrets.keys()) {
+    // `secretPlain` also holds session-only secrets (set without a cipher):
+    // they are real values the app is running on, so management sees them.
+    const secretKeys = new Set([...this.secrets.keys(), ...this.secretPlain.keys()])
+    for (const key of secretKeys) {
       const plain = await this.get(key)
       if (plain !== null) out.push([key, plain])
     }
     for (const entry of this.bulk) out.push(entry)
     return out
+  }
+
+  /**
+   * Secret-persistence status for the UI (Settings): whether a save can be
+   * encrypted at all right now, and which keys an older build left on disk
+   * unencrypted. The renderer translates both into a warning line.
+   */
+  async keyStatus(): Promise<KeyStatus> {
+    await this.load()
+    return {
+      encryptionAvailable: this.opts.cipher.available(),
+      unencryptedKeys: [...this.secrets.entries()]
+        .filter(([, stored]) => stored.startsWith('plain:'))
+        .map(([key]) => key)
+    }
   }
 
   /** Anything not yet on disk? */

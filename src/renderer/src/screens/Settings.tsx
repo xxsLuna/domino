@@ -38,7 +38,7 @@ import {
   type StorageAudit
 } from '@core/session/storageAudit'
 import { Icon } from '@core/ui/icons'
-import { getStorage, isElectron } from '../platform'
+import { getKeyStorageStatus, getStorage, isElectron, type KeyStorageStatus } from '../platform'
 import { t, useI18n, LANGUAGES, type LangPref } from '../i18n'
 import type { MessageKey } from '../i18nMessages'
 
@@ -174,6 +174,10 @@ export function Settings({
   const [tokenWarn, setTokenWarn] = useState<number>(DEFAULT_TOKEN_WARN)
   const [audit, setAudit] = useState<StorageAudit | null>(null)
   const [busy, setBusy] = useState(false)
+  // Desktop secret-persistence warning: the keychain can't encrypt (a save
+  // then lives for this session only), or an older build left a key on disk
+  // unencrypted. Null off desktop, where neither case exists.
+  const [keyStatus, setKeyStatus] = useState<KeyStorageStatus | null>(null)
   // Per-domino override: independent draft so saving the global tab never
   // accidentally rewrites the override (and vice versa).
   const [useOverride, setUseOverride] = useState(false)
@@ -186,6 +190,7 @@ export function Settings({
     void (async () => {
       setTokenWarn(await loadTokenWarn(storage))
       setAudit(await readStorageAudit(storage))
+      setKeyStatus(await getKeyStorageStatus())
       if (dominoId) {
         const existing = await loadDominoLlmConfig(storage, dominoId)
         if (existing) {
@@ -220,6 +225,7 @@ export function Settings({
       await saveDominoLlmConfig(getStorage(), dominoId, ovDraft)
       onDominoChanged?.()
       setSaved(true)
+      setKeyStatus(await getKeyStorageStatus())
       window.setTimeout(() => setSaved(false), 2_000)
     } catch (err) {
       setSaveError(t('set.saveFail', { msg: (err as Error).message }))
@@ -256,12 +262,37 @@ export function Settings({
     setSaved(false)
   }
 
+  // One warning block, shown wherever a key is saved. Desktop only (the
+  // status query answers null elsewhere): without an OS keyring a saved key
+  // is kept for this session only, and a legacy `plain:` value on disk is
+  // readable until the user saves again.
+  const keyWarning =
+    keyStatus === null ? null : (
+      <>
+        {!keyStatus.encryptionAvailable ? (
+          <p className="-mt-2 flex items-start gap-1 text-xs text-warning" role="alert">
+            <Icon name="key" size={12} />
+            <span>{t('set.keySessionOnly')}</span>
+          </p>
+        ) : null}
+        {keyStatus.unencryptedKeys.length > 0 ? (
+          <p className="-mt-2 flex items-start gap-1 text-xs text-warning" role="alert">
+            <Icon name="alert" size={12} />
+            <span>{t('set.keyLegacyPlain')}</span>
+          </p>
+        ) : null}
+      </>
+    )
+
   const save = async (): Promise<void> => {
     setSaveError(null)
     try {
       await saveLlmConfig(getStorage(), draft)
       onSaved(draft)
       setSaved(true)
+      // A re-read may clear the legacy warning (the new save encrypted it);
+      // the session-only line must reflect what the store just did.
+      setKeyStatus(await getKeyStorageStatus())
     } catch (err) {
       // e.g. a corrupt secure store refuses to be overwritten
       setSaveError(t('set.saveFail', { msg: (err as Error).message }))
@@ -397,6 +428,7 @@ export function Settings({
                 </InputGroup.Suffix>
               </InputGroup>
             </TextField>
+            {keyWarning}
 
             <Select value={pref} onChange={(key) => key && setPref(key as LangPref)} fullWidth>
               <Label>{t('set.lang')}</Label>

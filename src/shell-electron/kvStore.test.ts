@@ -15,6 +15,15 @@ const cipher: Cipher = {
   }
 }
 
+/** An OS with no usable keyring: the store must refuse to write secrets. */
+const noCipher: Cipher = {
+  available: () => false,
+  encrypt: (v) => Buffer.from(`enc:${v}`).toString('base64'),
+  decrypt: () => {
+    throw new Error('no keyring on this machine')
+  }
+}
+
 let dir: string
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'domino-kv-'))
@@ -197,6 +206,84 @@ describe('KvStore', () => {
       'domino:feeds:A|',
       'domino:token:A|'
     ])
+  })
+
+  describe('refusing plaintext secrets', () => {
+    const openNoCipher = (extra: Partial<ConstructorParameters<typeof KvStore>[0]> = {}): KvStore =>
+      new KvStore({ dir, cipher: noCipher, debounceMs: 5, ...extra })
+
+    it('keeps a secret session-only when the OS cipher is gone: nothing persisted, value still served', async () => {
+      const kv = openNoCipher()
+      await kv.set('domino:llm-config', '{"apiKey":"sk-1"}')
+      await kv.flush()
+      expect(kv.dirty).toBe(false)
+      // Nothing persisted at all — no secure file, so no readable key either.
+      await expect(readFile(join(dir, 'secure-store.json'), 'utf-8')).rejects.toThrow()
+      // The rest of the session still gets the key (every later read, the
+      // app's own API calls included, answers from memory)…
+      expect(await kv.get('domino:llm-config')).toBe('{"apiKey":"sk-1"}')
+      expect(await kv.entries()).toEqual([['domino:llm-config', '{"apiKey":"sk-1"}']])
+      // …and the UI learns that a save cannot be encrypted.
+      expect(await kv.keyStatus()).toEqual({ encryptionAvailable: false, unencryptedKeys: [] })
+      // Quit and restart: the session value is gone, not resurrected.
+      const reopened = openNoCipher()
+      expect(await reopened.get('domino:llm-config')).toBeNull()
+      // Removing it in-session simply drops it.
+      await kv.remove('domino:llm-config')
+      expect(await kv.get('domino:llm-config')).toBeNull()
+    })
+
+    it('a secret set without a cipher drops the older stored copy of that key', async () => {
+      const state = { available: true }
+      const toggle: Cipher = { ...cipher, available: () => state.available }
+      const kv = new KvStore({ dir, cipher: toggle, debounceMs: 5 })
+      await kv.set('domino:llm-config', '{"apiKey":"old"}')
+      await kv.flush()
+      state.available = false
+      await kv.set('domino:llm-config', '{"apiKey":"new"}')
+      await kv.flush()
+      expect(await kv.get('domino:llm-config')).toBe('{"apiKey":"new"}')
+      // The stale ciphertext left on disk would otherwise pose as the key
+      // again on the next start.
+      const secure = JSON.parse(await readFile(join(dir, 'secure-store.json'), 'utf-8')) as object
+      expect(Object.keys(secure)).toEqual([])
+      state.available = true
+      expect(await open().get('domino:llm-config')).toBeNull()
+    })
+
+    it('a legacy plain: secret keeps working, is reported, and is never rewritten', async () => {
+      const secure = join(dir, 'secure-store.json')
+      const bytes = JSON.stringify({ 'domino:llm-config': 'plain:{"apiKey":"old"}' })
+      await writeFile(secure, bytes)
+      const logs: string[] = []
+      const kv = open({ log: (m) => logs.push(m) })
+      expect(await kv.get('domino:llm-config')).toBe('{"apiKey":"old"}')
+      expect(await kv.keyStatus()).toEqual({
+        encryptionAvailable: true,
+        unencryptedKeys: ['domino:llm-config']
+      })
+      expect(logs.join('\n')).toContain('legacy unencrypted secret')
+      await kv.flush()
+      expect(await readFile(secure, 'utf-8')).toBe(bytes) // untouched on disk
+      // A re-save with the cipher back encrypts it in place.
+      await kv.set('domino:llm-config', '{"apiKey":"old"}')
+      await kv.flush()
+      const stored = JSON.parse(await readFile(secure, 'utf-8')) as Record<string, string>
+      expect(stored['domino:llm-config']).toBe(cipher.encrypt('{"apiKey":"old"}'))
+      expect((await kv.keyStatus()).unencryptedKeys).toEqual([])
+    })
+
+    it('a legacy plain: secret reads even while the cipher is still missing', async () => {
+      const secure = join(dir, 'secure-store.json')
+      await writeFile(secure, JSON.stringify({ 'domino:llm-config': 'plain:{"apiKey":"old"}' }))
+      const kv = openNoCipher()
+      expect(await kv.get('domino:llm-config')).toBe('{"apiKey":"old"}')
+      const st = await kv.keyStatus()
+      expect(st.encryptionAvailable).toBe(false)
+      expect(st.unencryptedKeys).toEqual(['domino:llm-config'])
+      await kv.flush()
+      expect(await readFile(secure, 'utf-8')).toContain('plain:') // kept, not rewritten
+    })
   })
 
   it('reports write failures', async () => {
