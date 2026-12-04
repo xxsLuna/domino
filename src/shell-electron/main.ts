@@ -19,6 +19,7 @@ import { dominoProtocolResponse } from './dominoProtocol'
 import { checkForUpdate, installUpdate, RELEASES_URL, setBeforeExit } from './updater'
 import { KvStore } from './kvStore'
 import { dominoFileFromArgv } from './openFileArg'
+import { isExistingFile } from './existingFile'
 
 /** What people see: dock/taskbar, installers, the macOS app menu. */
 const DISPLAY_NAME = 'Domino UI'
@@ -149,9 +150,19 @@ function createWindow(): void {
 
   // A file named by the launch arguments, a second instance or a macOS
   // open-file event may already be waiting; hand it over once the renderer's
-  // listener exists (sending before this point would be lost).
+  // listener exists (sending before this point would be lost). The flag
+  // tracks the CURRENT page: a reload or a crashed renderer has no listener,
+  // so it goes false whenever a load starts or the process goes away, and
+  // every finished load flushes whatever arrived in the meantime (a path
+  // that lands mid-reload opens when the reload finishes, newest wins).
   rendererReady = false
-  win.webContents.once('did-finish-load', () => flushPendingOpenFile(win))
+  win.webContents.on('did-start-loading', () => {
+    rendererReady = false
+  })
+  win.webContents.on('render-process-gone', () => {
+    rendererReady = false
+  })
+  win.webContents.on('did-finish-load', () => flushPendingOpenFile(win))
 
   // Closing the window tears the renderer down after its first IPC: its
   // pagehide flush (one awaited write after another) would be cut off. Hold
@@ -216,10 +227,14 @@ let quitStarted = false
 
 /**
  * The single way an OS-supplied `.domino` path reaches the renderer — a first
- * launch argument, a second instance, or a macOS open-file event. Until the
- * renderer has loaded, the newest request waits in `pendingOpenFile`; sending
- * it earlier would be lost. A later request wins: the user asked for that file
- * last, and opening both would race.
+ * launch argument, a second instance, or a macOS open-file event. A path that
+ * is not an existing regular file (a folder named `deck.domino`, a path that
+ * vanished) is dropped here, ignored exactly like a foreign argument, so the
+ * loader never sees something it cannot read. Until the renderer's page is
+ * loaded, the newest request waits in `pendingOpenFile`; sending it earlier
+ * would be lost — and that includes a renderer mid-reload, whose listener is
+ * gone until the new page finishes loading. A later request wins: the user
+ * asked for that file last, and opening both would race.
  *
  * macOS keeps the app alive with no window after the last one closes, so an
  * open-file or second-instance request can arrive with nothing to send to.
@@ -228,6 +243,7 @@ let quitStarted = false
  * stays covered by the runtime check below rather than a unit test.
  */
 function openDominoFile(filePath: string): void {
+  if (!isExistingFile(filePath)) return
   pendingOpenFile = filePath
   const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null
   if (!win || win.webContents.isDestroyed()) {
@@ -296,9 +312,10 @@ if (!gotLock) {
   app.quit()
 } else {
   app.on('second-instance', (_event, argv) => {
-    // Windows/Linux: the second launch carries the file it was asked to open.
-    // Focus first (the user is switching to us), then hand the path over.
-    const filePath = dominoFileFromArgv(argv)
+    // Windows/Linux: the second launch carries the file it was asked to open
+    // — a real file only; a folder named like one is ignored and the relaunch
+    // just focuses the window. Focus first (the user is switching to us).
+    const filePath = dominoFileFromArgv(argv, isExistingFile)
     const [win] = BrowserWindow.getAllWindows()
     if (win) {
       if (win.isMinimized()) win.restore()
@@ -344,11 +361,12 @@ if (!gotLock) {
       )
     }
 
-    // Windows/Linux: the file path arrives as a launch argument. The same
-    // hand-off as open-file and second-instance; the window picks it up as
-    // soon as its renderer can listen. A newer request (an early second
-    // instance) already waiting is not overwritten.
-    const launchFile = dominoFileFromArgv(process.argv)
+    // Windows/Linux: the file path arrives as a launch argument — a real file
+    // only, so a folder named `deck.domino` is ignored like any foreign
+    // argument. The same hand-off as open-file and second-instance; the
+    // window picks it up as soon as its renderer can listen. A newer request
+    // (an early second instance) already waiting is not overwritten.
+    const launchFile = dominoFileFromArgv(process.argv, isExistingFile)
     createWindow()
     if (launchFile && pendingOpenFile === null) openDominoFile(launchFile)
 
