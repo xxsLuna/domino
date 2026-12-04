@@ -448,6 +448,7 @@ The web build runs as-is inside a Capacitor shell:
 ```bash
 npm run android:sync    # build:web + cap sync android
 npx cap open android    # open in Android Studio, then run on device/emulator
+cd android && ./gradlew assembleDebug   # headless debug APK (JDK 21) → app/build/outputs/apk/debug/
 ```
 
 CI signs release APKs with the key stored in the repository secrets `ANDROID_KEYSTORE_BASE64`,

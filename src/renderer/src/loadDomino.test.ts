@@ -6,6 +6,7 @@ vi.mock('./platform', () => {
   const store = new Map<string, string>()
   return {
     isElectron: () => false,
+    isNativeMobile: () => false,
     getStorage: () => ({
       get: async (k: string) => store.get(k) ?? null,
       set: async (k: string, v: string) => void store.set(k, v),

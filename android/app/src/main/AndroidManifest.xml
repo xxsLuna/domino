@@ -34,6 +34,21 @@
                 <data android:scheme="domino" />
             </intent-filter>
 
+            <!-- "Open with" for a received .domino: the extension has no
+                 registered MIME type, so senders label such files text/plain
+                 (editors) or application/octet-stream (mail attachments).
+                 The cost: other text files list Domino too — those are
+                 refused politely after entry, by name, in the web layer
+                 (loadDomino's load.notDomino path). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" android:mimeType="text/plain" />
+                <data android:scheme="content" android:mimeType="application/octet-stream" />
+                <data android:scheme="file" android:mimeType="text/plain" />
+                <data android:scheme="file" android:mimeType="application/octet-stream" />
+            </intent-filter>
+
         </activity>
 
         <provider

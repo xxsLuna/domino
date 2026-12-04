@@ -5,6 +5,7 @@ import { formatAnswers, runMakerTurn, type MakerQuestion, type MakerStep } from 
 import { Alert } from '@core/ui/components'
 import { Icon } from '@core/ui/icons'
 import { t } from '../i18n'
+import { saveDominoFile } from '../exportDomino'
 
 interface MakerProps {
   config: LLMConfig
@@ -129,13 +130,9 @@ export function Maker({
     setPhase({ kind: 'compose' })
   }
 
+  /** Save the finished file; on Android this shares it out of the app (see exportDomino). */
   const save = (name: string, content: string): void => {
-    const url = URL.createObjectURL(new Blob([content], { type: 'text/plain;charset=utf-8' }))
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `${name}.domino`
-    a.click()
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    void saveDominoFile(name, content).catch(() => setError(t('maker.saveFail')))
   }
 
   const copy = async (content: string): Promise<void> => {
