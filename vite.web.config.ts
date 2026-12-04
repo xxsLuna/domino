@@ -379,8 +379,9 @@ function zenCsrfGate(): Plugin {
  * needs 'unsafe-inline' because React/CSS-variable styling writes style
  * attributes; images/media allow remote because feed thumbnails are remote
  * by design. frame-ancestors 'none': a domino app is never a clickjacking
- * surface. The Electron shell has its own pipeline; its CSP is set with the
- * window headers, not here.
+ * surface. The Electron shell has its own pipeline and no CSP at all today:
+ * its renderer loads without a policy header, and giving the desktop window
+ * one like this is planned work, not something this plugin does.
  */
 function cspPlugin(): Plugin {
   const csp = [
