@@ -110,6 +110,31 @@ function literalA11yNames(file: string, source: string): string[] {
   return found
 }
 
+/**
+ * The general form of both bugs fixed here: a t('key')/translate('key')
+ * literal whose key no dictionary carries renders as the raw key itself.
+ * Every static key literal in the scanned sources must exist in the catalog;
+ * dynamic keys (expressions, template holes) are the caller's business.
+ */
+function staticTranslateKeys(file: string, source: string): string[] {
+  const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+  const keys: string[] = []
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      (node.expression.text === 't' || node.expression.text === 'translate') &&
+      node.arguments.length > 0
+    ) {
+      const first = node.arguments[0]
+      if (ts.isStringLiteral(first) || ts.isNoSubstitutionTemplateLiteral(first)) keys.push(first.text)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sf)
+  return keys
+}
+
 describe('i18n hygiene', () => {
   it('every dictionary carries every key, non-empty', () => {
     const keys = Object.keys(MESSAGES.ko).sort()
@@ -158,6 +183,18 @@ describe('i18n hygiene', () => {
       'Accessible names are UI text too — a literal here stays English in every language. ' +
         'Add a key to src/renderer/src/i18nMessages.ts (ko/en/zh/ja/ru) and render it with ' +
         `t('key') / translate('key').\n${found.join('\n')}`
+    ).toEqual([])
+  })
+
+  it('every static translate()/t() key literal exists in the catalog', () => {
+    const keys = Object.values(SCANNED).flatMap((source) => staticTranslateKeys('scan.tsx', source))
+    // If the walk ever misses the call sites, a green test would mean nothing.
+    expect(new Set(keys).size).toBeGreaterThan(100)
+    const missing = [...new Set(keys)].filter((key) => !Object.hasOwn(MESSAGES.ko, key))
+    expect(
+      missing,
+      'A key no dictionary carries renders as the raw key itself — add it to ' +
+        `src/renderer/src/i18nMessages.ts in all five languages.\n${missing.join('\n')}`
     ).toEqual([])
   })
 })

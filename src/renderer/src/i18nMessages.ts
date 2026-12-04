@@ -25,6 +25,8 @@ const ko = {
   'ui.pager.prevAria': '이전 페이지',
   'ui.pager.next': '다음',
   'ui.pager.nextAria': '다음 페이지',
+  'ui.table.capped': '렌더링 상한으로 처음 {shown}행만 표시합니다 (전체 {total}행)',
+  'ui.list.capped': '렌더링 상한으로 처음 {shown}개만 표시합니다 (전체 {total}개)',
 
   'welcome.tagline': '.domino 파일로 열리는, LLM이 실시간 만드는 앱 런타임',
   'welcome.openTitle': 'domino 열기',
@@ -389,6 +391,8 @@ const en: Record<MessageKey, string> = {
   'ui.pager.prevAria': 'Previous page',
   'ui.pager.next': 'Next',
   'ui.pager.nextAria': 'Next page',
+  'ui.table.capped': 'Render cap reached — showing the first {shown} of {total} rows',
+  'ui.list.capped': 'Render cap reached — showing the first {shown} of {total} items',
 
   'welcome.tagline': 'An app runtime that opens .domino files and builds the UI live with your LLM',
   'welcome.openTitle': 'Open a domino',
@@ -747,6 +751,8 @@ const zh: Record<MessageKey, string> = {
   'ui.pager.prevAria': '上一页',
   'ui.pager.next': '下一页',
   'ui.pager.nextAria': '下一页',
+  'ui.table.capped': '已达到渲染上限，仅显示前 {shown} 行（共 {total} 行）',
+  'ui.list.capped': '已达到渲染上限，仅显示前 {shown} 项（共 {total} 项）',
 
   'welcome.tagline': '打开 .domino 文件，由 LLM 实时生成界面的应用运行时',
   'welcome.openTitle': '打开 domino',
@@ -1091,6 +1097,8 @@ const ja: Record<MessageKey, string> = {
   'ui.pager.prevAria': '前のページ',
   'ui.pager.next': '次へ',
   'ui.pager.nextAria': '次のページ',
+  'ui.table.capped': 'レンダリング上限に達したため、先頭の {shown} 行のみ表示しています（全 {total} 行）',
+  'ui.list.capped': 'レンダリング上限に達したため、先頭の {shown} 件のみ表示しています（全 {total} 件）',
 
   'welcome.tagline': '.domino ファイルを開き、LLM がリアルタイムで UI を生成するアプリランタイム',
   'welcome.openTitle': 'domino を開く',
@@ -1448,6 +1456,8 @@ const ru: Record<MessageKey, string> = {
   'ui.pager.prevAria': 'Предыдущая страница',
   'ui.pager.next': 'Вперёд',
   'ui.pager.nextAria': 'Следующая страница',
+  'ui.table.capped': 'Лимит отрисовки — показаны первые {shown} строк из {total}',
+  'ui.list.capped': 'Лимит отрисовки — показаны первые {shown} элементов из {total}',
 
   'welcome.tagline':
     'Среда выполнения, которая открывает файлы .domino и строит интерфейс в реальном времени с вашим LLM',
