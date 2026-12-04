@@ -36,57 +36,14 @@ interface Round {
  * One-tap starting points: a rich, well-specified description beats a blank
  * textarea — picking a tile drops a complete brief into the composer.
  */
-const TEMPLATES: Array<{ key: string; icon: string; title: string; desc: string; prompt: string }> =
-  [
-    {
-      key: 't1',
-      icon: 'list',
-      title: '할 일 · 업무 관리',
-      desc: '목록 · 상태 변경 · 담당자',
-      prompt:
-        '팀 할 일 관리 앱. GET /tasks 가 [{id, title, assignee, status(todo|doing|done), due}] 목록을 주고, POST /tasks {title, assignee} 로 새 할 일을 만들고, POST /tasks/:id/status {status} 로 상태를 바꾼다. 화면: 오늘 할 일 목록(상태 칩), 새 할 일 폼, 담당자별 필터. 로그인 없음.'
-    },
-    {
-      key: 't2',
-      icon: 'inbox',
-      title: '실시간 RSS 리더',
-      desc: '주소 입력 → 라이브 피드 스택',
-      prompt:
-        '원하는 RSS 주소를 입력하면 그 피드가 실시간으로 갱신되는 구독 앱. [data] 로 feed = GET /feed?url={rssUrl} every 20s 를 선언하고, 입력 폼(id add-feed-form)은 [actions] 로 set rssUrl = form.url ; refresh feed ; goto feed 를 실행한다. 피드 화면의 기사 목록은 {"$data": "feed.items"} 로 바인딩하고 새로고침 버튼(id feed-refresh)은 refresh feed. 페이지: 구독 입력(main), 실시간 피드(feed), 저장함(saved).'
-    },
-    {
-      key: 't3',
-      icon: 'chart',
-      title: '매출 대시보드',
-      desc: 'KPI · 추이 · 최근 주문',
-      prompt:
-        '소규모 쇼핑몰 매출 대시보드. GET /stats 가 {todayRevenue, orders, avgOrder, topProducts[{name, qty}]}를 주고 GET /orders?limit=10 이 최근 주문 [{id, customer, total, status}]를 준다. 화면: KPI 카드 4개, 상품별 BarChart/Progress, 최근 주문 표. 로그인 없음, 다크 톤 강조색 #0ea5e9.'
-    },
-    {
-      key: 't4',
-      icon: 'file',
-      title: '게시판 · 문서',
-      desc: '목록 · 상세 · 새 글',
-      prompt:
-        '팀 공지 게시판. GET /posts 가 [{id, title, author, tags, updatedAt}] 목록, GET /posts/:id 가 {title, author, body, tags} 를 주고 POST /posts {title, body, tags} 로 새 글을 쓴다. 화면: 검색+태그 필터가 있는 목록, 글 상세, 새 글 작성 폼. 로그인 없음.'
-    },
-    {
-      key: 't5',
-      icon: 'users',
-      title: '고객 관리 (CRM)',
-      desc: '리드 목록 · 상세 · 후속조치',
-      prompt:
-        '영업팀 리드 관리. 로그인 필수 — POST /login {email, password} → access_token. GET /leads 가 [{id, name, company, stage, value, owner}] 를 주고 POST /leads {name, company, value} 로 리드를 추가하며 POST /leads/:id/stage {stage} 로 단계를 옮긴다. 화면: 파이프라인 대시보드(KPI+단계별 표), 리드 상세(탭: 정보/활동), 새 리드 폼, 설정.'
-    },
-    {
-      key: 't6',
-      icon: 'check',
-      title: '신청 · 승인 워크플로',
-      desc: '신청서 → 승인/반려',
-      prompt:
-        '사내 비품 신청 앱. 직원 로그인(POST /login {email, password} → access_token). GET /requests 가 내 신청 [{id, item, reason, status, createdAt}], POST /requests {item, reason} 로 신청, POST /requests/:id/decision {approve, note} 는 관리자만. 화면: 내 신청 목록, 새 신청 폼, 관리자 승인 대기 목록(승인/반려 버튼).'
-    }
-  ]
+const TEMPLATES: Array<{ key: string; icon: string }> = [
+  { key: 't1', icon: 'list' },
+  { key: 't2', icon: 'inbox' },
+  { key: 't3', icon: 'chart' },
+  { key: 't4', icon: 'file' },
+  { key: 't5', icon: 'users' },
+  { key: 't6', icon: 'check' }
+]
 
 export function Maker({
   config,
@@ -258,11 +215,15 @@ export function Maker({
             <div className="maker-templates" aria-label={t('maker.templatesAria')}>
               {TEMPLATES.map((tpl) => (
                 <button
-                  key={tpl.title}
+                  key={tpl.key}
                   type="button"
                   className="maker-template"
-                  onClick={() => setDescription(`${tpl.prompt}\n\n${t('maker.templateLangNote')}`)}
-                  title={tpl.prompt}
+                  onClick={() =>
+                    setDescription(
+                      `${t(`maker.${tpl.key}.prompt`)}\n\n${t('maker.templateLangNote')}`
+                    )
+                  }
+                  title={t(`maker.${tpl.key}.prompt`)}
                 >
                   <Icon name={tpl.icon} size={18} />
                   <span className="maker-template-text">

@@ -492,8 +492,11 @@ export function createAnthropicAdapter(config: LLMConfig): LLMAdapter {
             // Overload before any output: nothing reached the consumer yet, so
             // the whole request can be retried.
             if (!emitted && TRANSIENT_STREAM_ERRORS.has(type)) {
-              throw new LLMRequestError(`LLM request failed: ${type} — ${message}`, {
-                status: type === 'rate_limit_error' ? 429 : 529,
+              const status = type === 'rate_limit_error' ? 429 : 529
+              // Keep the status in the message too: the runtime's user-facing
+              // error mapper only sees the string by the time it renders.
+              throw new LLMRequestError(`LLM request failed: ${status} ${type} — ${message}`, {
+                status,
                 retryable: true
               })
             }

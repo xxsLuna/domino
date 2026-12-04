@@ -94,7 +94,7 @@ test.describe('turn UX affordances', () => {
     // Retry re-runs the same turn — it fails again (endpoint still dead).
     await retry.click()
     await expect(alert).toBeVisible({ timeout: 30_000 })
-    await alert.getByRole('button', { name: 'Dismiss' }).click()
+    await alert.getByRole('button', { name: '닫기' }).click()
     await expect(alert).not.toBeVisible()
   })
 })

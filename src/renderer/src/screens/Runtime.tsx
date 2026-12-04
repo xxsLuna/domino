@@ -203,6 +203,7 @@ import { resolvePageId } from '@core/pageLinks'
 import { getCachedText } from '@core/session/registry'
 import { isModalPresentation } from '@core/ui/presentation'
 import { loadDominoText, type LoadedDomino } from '../loadDomino'
+import { humanLlmError, type BannerError } from '../llmError'
 import { useBackHandler } from '../backStack'
 import { flushStorage, getStorage, onAppHidden, onQuitFlush, onStorageError } from '../platform'
 import { PageGraphDialog } from './PageGraphDialog'
@@ -446,7 +447,7 @@ export function Runtime({
   const [pendingNav, setPendingNav] = useState<PendingDestination | null>(null)
   const [streaming, setStreaming] = useState(false)
   const [status, setStatus] = useState('')
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<BannerError | null>(null)
   const [canBack, setCanBack] = useState(false)
   const [canForward, setCanForward] = useState(false)
   const [pageName, setPageName] = useState('')
@@ -816,17 +817,20 @@ export function Runtime({
    * there") instead of leaving an empty page behind the banner.
    */
   const failTurn = useCallback(
-    (message: string, cacheKey: string | null): void => {
+    (message: string, cacheKey: string | null, status?: number): void => {
       // ErrorCard is for USERS: transport strings ("LLM request failed:
       // 401 Unauthorized — <provider paragraph>", fetch TypeErrors) become
-      // one local sentence. The raw text still reaches the console below
-      // and the diagnostics drawer — the card is not where to debug.
-      const shown = humanLlmError(message, t)
-      if (shown !== message) console.error('[domino] turn failed:', message)
+      // one local sentence. Provider prose stays reachable as the small
+      // detail row, and the raw text still reaches the console.
+      const shown = humanLlmError(message, t, status)
+      if (shown.message !== message) console.error('[domino] turn failed:', message)
       const fallback = cacheKey ? screensRef.current?.get(cacheKey, schemaHashes()) : null
       if (fallback) {
         showSpec(withTargetPage(fallback.spec, knownRef.current))
-        setError(`${shown}\n${t('rt.staleFallback')}`)
+        setError({
+          message: `${shown.message} ${t('rt.staleFallback')}`,
+          detail: shown.detail
+        })
       } else {
         // The optimistic tab highlight pointed at the target that never
         // came: put it back on the page that is actually shown.
@@ -1864,7 +1868,7 @@ export function Runtime({
                   finishGauge()
                   setStatus('')
                 } else {
-                  failTurn(`navigate: no screen-history moment ${histTarget[1]}`, cacheKey)
+                  failTurn(t('rt.navNoHistory', { n: histTarget[1] }), cacheKey)
                 }
                 break
               }
@@ -1872,7 +1876,7 @@ export function Runtime({
               const shownNow = currentSpecRef.current
               const page = known ? resolvePageId(navRef.current, known.pages, update.page) : null
               if (!page || !shownNow) {
-                failTurn(`navigate: unknown page "${update.page}"`, cacheKey)
+                failTurn(t('rt.navUnknownPage', { page: update.page }), cacheKey)
                 break
               }
               completed = true
@@ -1930,7 +1934,11 @@ export function Runtime({
       } catch (err) {
         // An abort is a supersede/interrupt, never a user-visible failure.
         if (turnSeq.current === myTurn && !abort.signal.aborted) {
-          failTurn((err as Error).message, cacheKey)
+          failTurn(
+            (err as Error).message,
+            cacheKey,
+            (err as { status?: number }).status
+          )
         }
       } finally {
         if (turnAbortRef.current === abort) turnAbortRef.current = null
@@ -3091,7 +3099,7 @@ export function Runtime({
       } catch (err) {
         loginBusyRef.current = false
         setStreaming(false)
-        setError(t('rt.loginFail', { msg: (err as Error).message }))
+        setError({ message: t('rt.loginFail', { msg: (err as Error).message }) })
       }
     },
     [domino, enterAuthState, runTurn, storage]
@@ -3841,7 +3849,7 @@ export function Runtime({
             armResultToast(
               {
                 kind: 'notice',
-                text: `피드 주소가 올바르지 않습니다 (https 필요, localhost는 http 허용): ${raw.slice(0, 80)}`,
+                text: t('rt.feedBadUrl', { url: raw.slice(0, 80) }),
                 target: null
               },
               5_000
@@ -3850,14 +3858,14 @@ export function Runtime({
           }
           if (feedsRef.current.some((f) => f.url === url)) {
             armResultToast(
-              { kind: 'notice', text: '이미 구독 중인 피드입니다', target: null },
+              { kind: 'notice', text: t('rt.feedDuplicate'), target: null },
               4_000
             )
             return
           }
           if (feedsRef.current.length >= MAX_FEEDS) {
             armResultToast(
-              { kind: 'notice', text: `구독은 최대 ${MAX_FEEDS}개까지 가능합니다`, target: null },
+              { kind: 'notice', text: t('rt.feedLimit', { n: MAX_FEEDS }), target: null },
               4_000
             )
             return
@@ -4273,7 +4281,7 @@ export function Runtime({
         await navigator.clipboard.writeText(link)
         armResultToast({ kind: 'notice', text: t('rt.shareDone'), target: null }, 5_000)
       } catch (err) {
-        setError(t('rt.shareFail', { msg: (err as Error).message }))
+        setError({ message: t('rt.shareFail', { msg: (err as Error).message }) })
       }
     })()
   }, [armResultToast, loaded, storage])
@@ -4307,23 +4315,26 @@ export function Runtime({
           // current for a file they do not fit.
           const parsed = parseDomino(text)
           if (!parsed.domino || dominoFingerprint(parsed.domino) !== fingerprint) {
-            setError(t('rt.exportFail'))
+            setError({ message: t('rt.exportFail') })
             return
           }
           // A previous embed is replaced wholesale — the file always ships
           // the screens as they stand right now — and only the [screens]
           // section goes: [guide], [data], [actions] after it all stay.
+          // The [screens] comment is metadata inside a shareable file, not
+          // app chrome: keep it in neutral English so an export reads the
+          // same for recipients and tooling whatever UI language made it.
           const out = withScreensSection(
             text,
             { spec: known, graph: graphEdgesRef.current, def: fingerprint },
             [
-            `완성된 앱 포함 내보내기 — 페이지 ${known.pages.length}개와 액션 연결이 함께 저장됩니다.`,
-            '이 파일을 여는 누구나 LLM 없이 그대로 앱을 실행할 수 있습니다.'
+              `Exported with the built app — ${known.pages.length} page(s) and their action links are embedded below.`,
+              'Anyone opening this file can run the app as-is, with no LLM or API key.'
             ]
           )
           downloadDomino(out, '-app')
         } catch {
-          setError(t('rt.exportFail'))
+          setError({ message: t('rt.exportFail') })
         }
       })()
     },
@@ -4919,11 +4930,11 @@ export function Runtime({
               <Header className="px-2 pb-1 text-xs text-muted">
                 {domino.meta.name}
                 {title ? ` · ${title}` : ''}
-                {streaming ? ` · ${status || '생성 중…'}` : ''}
+                {streaming ? ` · ${status || t('rt.generating')}` : ''}
               </Header>
-              <Dropdown.Item id="edit" textValue="화면 수정">
+              <Dropdown.Item id="edit" textValue={t('rt.editTitle')}>
                 <Icon name="edit" />
-                <Label>화면 수정</Label>
+                <Label>{t('rt.editTitle')}</Label>
               </Dropdown.Item>
               <Dropdown.Item id="back" textValue={t('rt.back')}>
                 <Icon name="back" />
@@ -5074,7 +5085,7 @@ export function Runtime({
               <TextField
                 value={editText}
                 onChange={setEditText}
-                aria-label="화면 수정 요청"
+                aria-label={t('rt.editAriaPhone')}
                 isDisabled={!currentSpec}
                 variant="secondary"
                 fullWidth
@@ -5163,11 +5174,7 @@ export function Runtime({
                 disabled={!currentSpec}
               >
                 <strong>{t('rt.exportAppTitle')}</strong>
-                <span>
-                  {t('rt.exportAppDesc', { n: currentSpec?.pages.length ?? 0 })}{' '}
-                  {currentSpec?.pages.length ?? 0}개와 액션 연결이 함께 저장됩니다 — 받은 사람이
-                  LLM·API 키 없이 바로 실행합니다.
-                </span>
+                <span>{t('rt.exportAppDesc', { n: currentSpec?.pages.length ?? 0 })}</span>
               </button>
             </Modal.Body>
           </Modal.Dialog>
@@ -5372,7 +5379,7 @@ export function Runtime({
               <Alert
                 variant="warning"
                 title={t('rt.tokenWarnTitle')}
-                message={`이번 세션에서 ${t('rt.usageTurn', { n: fmtTokens(usageTotal) })}을 사용했습니다 — 예산을 확인하세요. (설정에서 임계값 조정)`}
+                message={t('rt.tokenWarnBody', { n: fmtTokens(usageTotal) })}
                 action={{ label: t('common.settings'), onPress: onOpenSettings }}
                 onClose={() => setTokenWarned(false)}
               />
@@ -5383,7 +5390,8 @@ export function Runtime({
               <Alert
                 variant="danger"
                 title={t('rt.errorTitle')}
-                message={error}
+                message={error.message}
+                details={error.detail}
                 action={
                   // With no key, retry is a dead loop — the useful button
                   // is the one that reaches the settings where the key lives.
@@ -5668,18 +5676,4 @@ function redact(data: Record<string, unknown>): Record<string, unknown> {
   return redactValue(data, 0) as Record<string, unknown>
 }
 
-/**
- * One sentence the user can act on, from a transport failure. English-only
- * provider prose ("…obtain an API key from platform.openai.com…") shown in a
- * Korean app is what QA filed as unfriendly; unknown strings pass through
- * untouched (app-level messages are already localized).
- */
-function humanLlmError(raw: string, t: (key: string) => string): string {
-  if (/Failed to (execute 'fetch'|parse URL)/i.test(raw)) return t('rt.errBadUrl')
-  if (/network error|Failed to fetch|NetworkError|ERR_(CONNECTION|NAME)_NOT_RESOLVED|ECONNREFUSED/i.test(raw))
-    return t('rt.errNetwork')
-  if (/(^|\D)401(\D|$)/.test(raw) || /unauthorized|invalid api key|incorrect api key/i.test(raw))
-    return t('rt.errAuthKey')
-  if (/(^|\D)429(\D|$)/.test(raw) || /rate.?limit|too many requests/i.test(raw)) return t('rt.errRateLimited')
-  return raw
-}
+

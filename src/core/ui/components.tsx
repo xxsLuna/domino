@@ -47,6 +47,7 @@ import {
 import type { CardNode } from '../spec'
 import { useCell, useLayout, useRuntime, useStateKeys } from './context'
 import { Icon } from './icons'
+import { translate } from './i18n'
 import { webImage } from './links'
 import { prettyTime } from './presentation'
 
@@ -649,7 +650,7 @@ export function Form({
           {buttons}
           {autoSubmit ? (
             <HButton type="submit" size={size} fullWidth={bp === 'sm'}>
-              {text(submitText || '저장')}
+              {text(submitText || translate('ui.form.save'))}
             </HButton>
           ) : null}
         </div>
@@ -1262,8 +1263,6 @@ export function buttonSubmits(
   return v === 'primary'
 }
 
-const hasHangul = (s: string): boolean => /[가-힣]/.test(s)
-
 /** The slice of the DOM collectLooseFields reads (a grid cell, in practice). */
 interface FieldContainer {
   querySelectorAll(selector: string): ArrayLike<{
@@ -1384,7 +1383,6 @@ export function Button({
   } as const
 
   if (confirm) {
-    const ko = hasHangul(String(confirm) + caption)
     return (
       <AlertDialog>
         <HButton {...common}>{content}</HButton>
@@ -1397,7 +1395,7 @@ export function Button({
               </AlertDialog.Header>
               <AlertDialog.Footer>
                 <HButton slot="close" variant="tertiary">
-                  {cancelText ? text(cancelText) : ko ? '취소' : 'Cancel'}
+                  {cancelText ? text(cancelText) : translate('common.cancel')}
                 </HButton>
                 <HButton
                   slot="close"
@@ -1552,7 +1550,7 @@ export function Table({
       {title ? <h3 className="px-1 pb-3 text-base font-semibold">{text(title)}</h3> : null}
       {!paged && totalRows > capped.length ? (
         <p className="px-1 pb-2 text-xs text-muted">
-          렌더링 상한으로 처음 {capped.length}행만 표시합니다 (전체 {totalRows}행)
+          {translate('ui.table.capped', { shown: capped.length, total: totalRows })}
         </p>
       ) : null}
     </>
@@ -1562,7 +1560,9 @@ export function Table({
     return (
       <Surface className="p-5">
         {header}
-        <p className="py-8 text-center text-sm text-muted">{text(emptyText || 'No data')}</p>
+        <p className="py-8 text-center text-sm text-muted">
+          {text(emptyText || translate('ui.empty.noData'))}
+        </p>
       </Surface>
     )
   }
@@ -1844,7 +1844,9 @@ export function List({
   // Same contract as Table: an empty (or not-yet-resolved) list says so —
   // a bound list that silently renders nothing reads as a broken app.
   if (list.length === 0 && (items === undefined || Array.isArray(items)))
-    return <p className="py-6 text-center text-sm text-muted">No items</p>
+    return (
+      <p className="py-6 text-center text-sm text-muted">{translate('ui.empty.noItems')}</p>
+    )
 
   if (!rich) {
     const Tag = truthy(ordered) ? 'ol' : 'ul'
@@ -1859,7 +1861,7 @@ export function List({
         </Tag>
         {!paged && total > capped.length ? (
           <p className="pl-5 text-xs text-muted">
-            렌더링 상한으로 처음 {capped.length}개만 표시합니다 (전체 {total}개)
+            {translate('ui.list.capped', { shown: capped.length, total })}
           </p>
         ) : null}
         {pager}
@@ -1951,7 +1953,7 @@ export function List({
       {rows}
       {!paged && total > capped.length ? (
         <p className="px-2 pt-2 text-xs text-muted">
-          렌더링 상한으로 처음 {capped.length}개만 표시합니다 (전체 {total}개)
+          {translate('ui.list.capped', { shown: capped.length, total })}
         </p>
       ) : null}
       {pager}
@@ -2110,12 +2112,15 @@ export function EmptyState({
 export function Alert({
   title,
   message,
+  details,
   variant,
   onClose,
   action
 }: {
   title?: string
   message?: string
+  /** Secondary, smaller text: raw provider/technical detail kept for debugging. */
+  details?: string
   variant?: string
   /** Runtime-only: renders a dismiss button. */
   onClose?: () => void
@@ -2135,6 +2140,9 @@ export function Alert({
             <HAlert.Title>{text(message)}</HAlert.Title>
           )
         ) : null}
+        {details ? (
+          <p className="mt-1 max-w-prose break-words text-xs opacity-70">{text(details)}</p>
+        ) : null}
         {action ? (
           <div className="mt-2 flex justify-end">
             <HButton
@@ -2147,7 +2155,9 @@ export function Alert({
           </div>
         ) : null}
       </HAlert.Content>
-      {onClose ? <CloseButton aria-label="Dismiss" onPress={onClose} /> : null}
+      {onClose ? (
+        <CloseButton aria-label={translate('common.close')} onPress={onClose} />
+      ) : null}
     </HAlert>
   )
 }
@@ -2168,7 +2178,7 @@ export function Progress({
   return (
     <ProgressBar
       value={pct}
-      aria-label={label ? undefined : 'Progress'}
+      aria-label={label ? undefined : translate('ui.progress')}
       color={t === 'default' ? 'accent' : t}
       size="sm"
       className="w-full"

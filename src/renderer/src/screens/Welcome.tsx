@@ -253,7 +253,7 @@ export function Welcome({
         {t('welcome.footerB')} <code className="rounded bg-default px-1">domino://</code>{' '}
         {t('welcome.footerC')}
         <p className="mt-2">
-          <code className="rounded bg-default px-1" aria-label="빌드 정보">
+          <code className="rounded bg-default px-1" aria-label={t('welcome.buildInfo')}>
             {buildInfo}
           </code>
         </p>

@@ -48,7 +48,7 @@ function mobileSource(): UpdateSource | null {
     },
     install(_onProgress, onError) {
       if (apkUrl) window.open(apkUrl, '_blank', 'noopener')
-      else onError('no APK in the release')
+      else onError(t('up.noApk'))
     },
     openReleases: () => window.open(RELEASES_URL, '_blank', 'noopener')
   }
@@ -180,12 +180,12 @@ export function UpdateBanner(): React.JSX.Element | null {
         </>
       ) : (
         <>
-          <span className="update-text">업데이트하지 못했습니다: {state.message}</span>
+          <span className="update-text">{t('up.failed', { msg: state.message })}</span>
           <Button size="sm" variant="secondary" onPress={install}>
-            다시 시도
+            {t('up.retry')}
           </Button>
           <Button size="sm" variant="ghost" onPress={() => source.openReleases()}>
-            직접 받기
+            {t('up.direct')}
           </Button>
         </>
       )}

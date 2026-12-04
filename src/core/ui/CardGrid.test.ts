@@ -3,6 +3,19 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { CardGrid, PageSkeleton } from './CardGrid'
 import type { CardNode, UiSpec } from '../spec'
+import { setTranslator } from './i18n'
+
+setTranslator((key, params) => {
+  const ko: Record<string, string> = {
+    'ui.empty.noItems': 'No items',
+    'ui.table.capped': '렌더링 상한으로 처음 {shown}행만 표시합니다 (전체 {total}행)',
+    'ui.list.capped': '렌더링 상한으로 처음 {shown}개만 표시합니다 (전체 {total}개)'
+  }
+  const raw = ko[key] ?? key
+  return params
+    ? raw.replace(/\{(\w+)\}/g, (m, name) => (name in params ? String(params[name]) : m))
+    : raw
+})
 
 const grid = (y: number, w = 12) => ({ x: 0, y, w, h: 1 })
 
@@ -186,6 +199,11 @@ describe('bound values render as text a human can read', () => {
     expect(out).not.toContain('row-3') // first page holds only pageSize rows
     expect(out).toContain('aria-label="Pagination"')
     expect(out).not.toContain('렌더링 상한') // paging, not a truncation notice
+  })
+  it('a table past the render cap says so in the UI language', () => {
+    const rows = Array.from({ length: 201 }, (_, i) => ({ n: `row-${i + 1}` }))
+    const out = html([{ name: 'Table', id: 't', grid: grid(0), props: { columns: ['n'], rows } }])
+    expect(out).toContain('렌더링 상한으로 처음 200행만 표시합니다 (전체 201행)')
   })
   it('a Table without pageSize keeps the whole set (no pager)', () => {
     const rows = Array.from({ length: 5 }, (_, i) => ({ n: `row-${i + 1}` }))

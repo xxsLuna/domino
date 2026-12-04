@@ -291,13 +291,13 @@ export function Settings({
                 <Select.Value>{({ selectedText }) => selectedText}</Select.Value>
                 <Select.Indicator />
               </Select.Trigger>
-              <Description>{meta.note}</Description>
+              <Description>{t(meta.noteKey)}</Description>
               <Select.Popover>
                 <ListBox>
                   {(Object.keys(PROVIDER_META) as ProviderId[]).map((id) => (
-                    <ListBox.Item key={id} id={id} textValue={PROVIDER_META[id].label}>
+                    <ListBox.Item key={id} id={id} textValue={t(PROVIDER_META[id].labelKey)}>
                       <span className="flex flex-col">
-                        <span>{PROVIDER_META[id].label}</span>
+                        <span>{t(PROVIDER_META[id].labelKey)}</span>
                         <span className="text-xs text-muted">{PROVIDER_META[id].endpoint}</span>
                       </span>
                       <ListBox.ItemIndicator />
@@ -472,8 +472,8 @@ export function Settings({
                       <Select.Popover>
                         <ListBox>
                           {(Object.keys(PROVIDER_META) as ProviderId[]).map((id) => (
-                            <ListBox.Item key={id} id={id} textValue={PROVIDER_META[id].label}>
-                              <span>{PROVIDER_META[id].label}</span>
+                            <ListBox.Item key={id} id={id} textValue={t(PROVIDER_META[id].labelKey)}>
+                              <span>{t(PROVIDER_META[id].labelKey)}</span>
                               <ListBox.ItemIndicator />
                             </ListBox.Item>
                           ))}
@@ -517,7 +517,7 @@ export function Settings({
             ) : null}
 
             {/* ------------------------ domino 관리 ------------------------ */}
-            <section aria-label="domino 관리" className="storage-section">
+            <section aria-label={t('set.mgmtTitle')} className="storage-section">
               <h4 className="storage-heading">{t('set.mgmtTitle')}</h4>
               <p className="text-xs text-muted">{t('set.mgmtDesc')}</p>
 
