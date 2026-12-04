@@ -15,6 +15,7 @@ import { pathToFileURL } from 'node:url'
 import type { NetEvent, NetRequest } from '@core/net'
 import { assertBackendTarget, remoteTargetError, type TargetChecker } from '@core/net/external'
 import { fetchGuarded } from '@core/net/targets'
+import { dominoProtocolResponse } from './dominoProtocol'
 import { checkForUpdate, installUpdate, RELEASES_URL, setBeforeExit } from './updater'
 import { KvStore } from './kvStore'
 import { dominoFileFromArgv } from './openFileArg'
@@ -194,29 +195,13 @@ function createWindow(): void {
 }
 
 // domino:// scheme handler: inline content (domino://<name>?c=<urlencoded>)
-// or remote fetch (domino://host/path.domino).
-async function registerDominoProtocol(): Promise<void> {
-  protocol.handle('domino', async (request) => {
-    try {
-      const url = new URL(request.url)
-      const inline = url.searchParams.get('c')
-      if (inline) {
-        const text = decodeURIComponent(inline)
-        return new Response(text, {
-          headers: { 'content-type': 'text/plain; charset=utf-8' }
-        })
-      }
-      const httpUrl = `https://${url.host}${url.pathname}${url.search}`
-      // A domino:// link is a third party's URL: public host only, and the
-      // same fence on every hop it redirects through.
-      return await fetchGuarded(net.fetch, httpUrl, {}, definitionFloor)
-    } catch (err) {
-      return new Response(`domino protocol error: ${(err as Error).message}`, {
-        status: 502,
-        headers: { 'content-type': 'text/plain; charset=utf-8' }
-      })
-    }
-  })
+// or remote fetch (domino://host/path.domino). The mapping itself — including
+// the public-host fence and the per-hop redirect check — lives in
+// ./dominoProtocol so it is testable without Electron; it applies the same
+// public-host fence that `domino:read-file-url` below registers as
+// `definitionFloor`.
+function registerDominoProtocol(): void {
+  protocol.handle('domino', (request) => dominoProtocolResponse(request.url, net.fetch))
 }
 
 let pendingOpenFile: string | null = null
@@ -330,7 +315,7 @@ if (!gotLock) {
   })
 
   app.whenReady().then(async () => {
-    await registerDominoProtocol()
+    registerDominoProtocol()
 
     app.setAboutPanelOptions({
       applicationName: DISPLAY_NAME,
