@@ -7,6 +7,7 @@ import {
   protocol,
   net,
   safeStorage,
+  session,
   shell
 } from 'electron'
 import { join } from 'node:path'
@@ -15,6 +16,7 @@ import { pathToFileURL } from 'node:url'
 import type { NetEvent, NetRequest } from '@core/net'
 import { assertBackendTarget, remoteTargetError, type TargetChecker } from '@core/net/external'
 import { fetchGuarded } from '@core/net/targets'
+import { DESKTOP_CSP } from '@core/security/csp'
 import { dominoProtocolResponse } from './dominoProtocol'
 import { checkForUpdate, installUpdate, RELEASES_URL, setBeforeExit } from './updater'
 import { KvStore } from './kvStore'
@@ -333,6 +335,23 @@ if (!gotLock) {
 
   app.whenReady().then(async () => {
     registerDominoProtocol()
+
+    // The renderer policy, served as a header on every response the window's
+    // session sees (only documents consume it; on subresources it is inert).
+    // Packaged only: the dev server page runs vite's inline react preamble
+    // and the HMR client, and a script-src 'self' header would kill both —
+    // web ships its own copy of the policy as a meta tag (vite.web.config.ts,
+    // same @core/security/csp source).
+    if (app.isPackaged) {
+      session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+        callback({
+          responseHeaders: {
+            ...details.responseHeaders,
+            'Content-Security-Policy': [DESKTOP_CSP]
+          }
+        })
+      })
+    }
 
     app.setAboutPanelOptions({
       applicationName: DISPLAY_NAME,

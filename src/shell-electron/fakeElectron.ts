@@ -74,6 +74,7 @@ class FakeIpcMain {
 class FakeApp extends EventEmitter {
   quitCalls = 0
   userDataDir = process.cwd()
+  isPackaged = false
   setName(): void {}
   getName(): string {
     return 'domino'
@@ -118,6 +119,21 @@ export const protocol = {
 export const net = {
   fetch: async (): Promise<Response> => new Response('')
 }
+/** Headers-received handlers an installed CSP hook would register; see main.ts. */
+export type HeadersReceivedHandler = (
+  details: { url: string; responseHeaders?: Record<string, string[]> },
+  callback: (result: { responseHeaders?: Record<string, string[]> }) => void
+) => void
+export const webRequestHandlers: HeadersReceivedHandler[] = []
+export const session = {
+  defaultSession: {
+    webRequest: {
+      onHeadersReceived(handler: HeadersReceivedHandler): void {
+        webRequestHandlers.push(handler)
+      }
+    }
+  }
+}
 export const safeStorage = {
   isEncryptionAvailable: (): boolean => false
 }
@@ -133,5 +149,7 @@ export function resetFakeElectron(userDataDir: string): void {
   app.removeAllListeners()
   app.quitCalls = 0
   app.userDataDir = userDataDir
+  app.isPackaged = false
+  webRequestHandlers.length = 0
   ipcMain.handlers.clear()
 }
