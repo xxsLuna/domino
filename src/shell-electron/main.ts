@@ -15,6 +15,7 @@ import { pathToFileURL } from 'node:url'
 import type { NetEvent, NetRequest } from '@core/net'
 import { checkForUpdate, installUpdate, RELEASES_URL, setBeforeExit } from './updater'
 import { KvStore } from './kvStore'
+import { dominoFileFromArgv } from './openFileArg'
 
 /** What people see: dock/taskbar, installers, the macOS app menu. */
 const DISPLAY_NAME = 'Domino UI'
@@ -95,6 +96,11 @@ protocol.registerSchemesAsPrivileged([
 ])
 
 function createWindow(): void {
+  // One window is the app. A second instance or an open-file event can arrive
+  // while the launch path is still setting up; the first caller wins and the
+  // rest just hand their file to the window that exists (or is being created).
+  if (mainWindow && !mainWindow.isDestroyed()) return
+
   const win = new BrowserWindow({
     width: 1280,
     height: 840,
@@ -113,7 +119,19 @@ function createWindow(): void {
     }
   })
 
+  mainWindow = win
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = null
+    rendererReady = false
+  })
+
   win.on('ready-to-show', () => win.show())
+
+  // A file named by the launch arguments, a second instance or a macOS
+  // open-file event may already be waiting; hand it over once the renderer's
+  // listener exists (sending before this point would be lost).
+  rendererReady = false
+  win.webContents.once('did-finish-load', () => flushPendingOpenFile(win))
 
   // Closing the window tears the renderer down after its first IPC: its
   // pagehide flush (one awaited write after another) would be cut off. Hold
@@ -182,10 +200,52 @@ async function registerDominoProtocol(): Promise<void> {
 }
 
 let pendingOpenFile: string | null = null
+/** The current window's renderer has loaded, so its open-file listener is live. */
+let rendererReady = false
+/** The one window the app owns; null after it closes (macOS keeps the app). */
+let mainWindow: BrowserWindow | null = null
 /** The app's key/value store (created once the app is ready). */
 let kvStore: KvStore | null = null
 /** Quit has begun: a late renderer write goes straight to disk, not on a timer. */
 let quitStarted = false
+
+/**
+ * The single way an OS-supplied `.domino` path reaches the renderer — a first
+ * launch argument, a second instance, or a macOS open-file event. Until the
+ * renderer has loaded, the newest request waits in `pendingOpenFile`; sending
+ * it earlier would be lost. A later request wins: the user asked for that file
+ * last, and opening both would race.
+ *
+ * macOS keeps the app alive with no window after the last one closes, so an
+ * open-file or second-instance request can arrive with nothing to send to.
+ * Open a window then (the same createWindow as launch); its did-finish-load
+ * flushes the pending path. Window creation itself needs Electron, so this
+ * stays covered by the runtime check below rather than a unit test.
+ */
+function openDominoFile(filePath: string): void {
+  pendingOpenFile = filePath
+  const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null
+  if (!win || win.webContents.isDestroyed()) {
+    // Before ready the launch path creates the window right after this;
+    // creating one here would be too early.
+    if (app.isReady()) createWindow()
+    return
+  }
+  if (!rendererReady) return
+  pendingOpenFile = null
+  win.webContents.send('domino:open-file', filePath)
+}
+
+/** Hand the waiting file (if any) to a renderer that just finished loading. */
+function flushPendingOpenFile(win: BrowserWindow): void {
+  rendererReady = true
+  if (!pendingOpenFile) return
+  const filePath = pendingOpenFile
+  pendingOpenFile = null
+  if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+    win.webContents.send('domino:open-file', filePath)
+  }
+}
 
 /** How long a renderer gets to write its debounced state before quit goes on. */
 const RENDERER_FLUSH_TIMEOUT_MS = 1_500
@@ -230,12 +290,23 @@ const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
   app.quit()
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, argv) => {
+    // Windows/Linux: the second launch carries the file it was asked to open.
+    // Focus first (the user is switching to us), then hand the path over.
+    const filePath = dominoFileFromArgv(argv)
     const [win] = BrowserWindow.getAllWindows()
     if (win) {
       if (win.isMinimized()) win.restore()
       win.focus()
     }
+    if (filePath) openDominoFile(filePath)
+  })
+
+  // Open *.domino via double click / "open with" (macOS). Registered before
+  // ready because the event can arrive during launch, before the window exists.
+  app.on('open-file', (event, filePath) => {
+    event.preventDefault()
+    openDominoFile(filePath)
   })
 
   app.whenReady().then(async () => {
@@ -268,31 +339,13 @@ if (!gotLock) {
       )
     }
 
-    // Open *.domino file via double click / "open with" (macOS).
-    app.on('open-file', (event, filePath) => {
-      event.preventDefault()
-      const win = BrowserWindow.getAllWindows()[0]
-      if (win) {
-        win.webContents.send('domino:open-file', filePath)
-      } else {
-        pendingOpenFile = filePath
-      }
-    })
-
-    // Windows/Linux: file path passed as process argument.
-    const argFile = process.argv.slice(1).find((a) => a.endsWith('.domino'))
-    if (argFile) pendingOpenFile = argFile
-
+    // Windows/Linux: the file path arrives as a launch argument. The same
+    // hand-off as open-file and second-instance; the window picks it up as
+    // soon as its renderer can listen. A newer request (an early second
+    // instance) already waiting is not overwritten.
+    const launchFile = dominoFileFromArgv(process.argv)
     createWindow()
-
-    if (pendingOpenFile) {
-      const filePath = pendingOpenFile
-      pendingOpenFile = null
-      const win = BrowserWindow.getAllWindows()[0]
-      win?.webContents.once('did-finish-load', () => {
-        win.webContents.send('domino:open-file', filePath)
-      })
-    }
+    if (launchFile && pendingOpenFile === null) openDominoFile(launchFile)
 
     /** Invoke-style handlers: reject anything that isn't our own page. */
     const requireTrusted = (sender: Electron.WebContents): void => {
