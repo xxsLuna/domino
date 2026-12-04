@@ -13,6 +13,8 @@ import { join } from 'node:path'
 import { readFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import type { NetEvent, NetRequest } from '@core/net'
+import { assertBackendTarget, remoteTargetError, type TargetChecker } from '@core/net/external'
+import { fetchGuarded } from '@core/net/targets'
 import { checkForUpdate, installUpdate, RELEASES_URL, setBeforeExit } from './updater'
 import { KvStore } from './kvStore'
 import { dominoFileFromArgv } from './openFileArg'
@@ -67,8 +69,25 @@ const EXTERNAL_PROTOCOLS = new Set(['https:', 'http:', 'mailto:', 'tel:'])
 /** Hosts reachable over cleartext http — the local mock/demo server only. */
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
 
-/** Parse a renderer-supplied fetch URL; https everywhere, http only on loopback. */
-function parseRemoteUrl(raw: unknown): URL {
+/**
+ * The floor under every renderer-supplied URL on the LLM/API path: https
+ * everywhere, plain http on this machine only, and never a cloud-metadata,
+ * link-local, `*.internal`, `0.0.0.0/8` or carrier-NAT target
+ * (@core/net/external). The renderer applies the stricter public fence to
+ * `[api] external` targets; this is the one that cannot be talked around from
+ * inside the page, and it is re-applied to every redirect hop.
+ */
+function backendFloor(url: URL): string | null {
+  if (url.protocol === 'http:' && !LOOPBACK_HOSTS.has(url.hostname))
+    return 'only https URLs are allowed (http is limited to localhost)'
+  return assertBackendTarget(url)
+}
+
+/** The floor for a remote `.domino` file: a public host, plain http on this machine only. */
+const definitionFloor: TargetChecker = remoteTargetError
+
+/** Parse a renderer-supplied fetch URL and put it through `floor`. */
+function parseRemoteUrl(raw: unknown, floor: TargetChecker): URL {
   if (typeof raw !== 'string') throw new Error('invalid URL')
   let u: URL
   try {
@@ -76,9 +95,9 @@ function parseRemoteUrl(raw: unknown): URL {
   } catch {
     throw new Error(`invalid URL: ${raw}`)
   }
-  if (u.protocol === 'https:') return u
-  if (u.protocol === 'http:' && LOOPBACK_HOSTS.has(u.hostname)) return u
-  throw new Error('only https URLs are allowed (http is limited to localhost)')
+  const why = floor(u)
+  if (why) throw new Error(why)
+  return u
 }
 
 // domino:// scheme must be registered before app ready.
@@ -188,8 +207,9 @@ async function registerDominoProtocol(): Promise<void> {
         })
       }
       const httpUrl = `https://${url.host}${url.pathname}${url.search}`
-      const res = await net.fetch(httpUrl)
-      return res
+      // A domino:// link is a third party's URL: public host only, and the
+      // same fence on every hop it redirects through.
+      return await fetchGuarded(net.fetch, httpUrl, {}, definitionFloor)
     } catch (err) {
       return new Response(`domino protocol error: ${(err as Error).message}`, {
         status: 502,
@@ -362,8 +382,15 @@ if (!gotLock) {
 
     ipcMain.handle('domino:read-file-url', async (e, fileUrl: unknown) => {
       requireTrusted(e.sender)
-      const url = parseRemoteUrl(fileUrl)
-      const res = await net.fetch(url.href, { signal: AbortSignal.timeout(30_000) })
+      const url = parseRemoteUrl(fileUrl, definitionFloor)
+      // Every hop re-validated: a public definition file that answers
+      // `302 Location: https://169.254.169.254/` must not be read.
+      const res = await fetchGuarded(
+        net.fetch,
+        url.href,
+        { signal: AbortSignal.timeout(30_000) },
+        definitionFloor
+      )
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const text = await res.text()
       return text.length > 8_000_000 ? `${text.slice(0, 8_000_000)}\n…[truncated]` : text
@@ -394,7 +421,7 @@ if (!gotLock) {
       const controller = new AbortController()
       if (typeof id === 'string') pendingFetches.set(id, controller)
       try {
-        const target = parseRemoteUrl(url)
+        const target = parseRemoteUrl(url, backendFloor)
         const method = String(req?.method ?? 'GET').toUpperCase()
         if (!ALLOWED_METHODS.has(method)) throw new Error(`unsupported method: ${method}`)
         // Headers must be plain [name, value] pairs of strings.
@@ -417,12 +444,21 @@ if (!gotLock) {
         let res: Response
         try {
           res = await Promise.race([
-            net.fetch(target.href, {
-              method,
-              headers,
-              body: req?.body,
-              signal: controller.signal
-            }),
+            // `redirect: 'manual'` means the renderer's guarded fetch follows
+            // hops itself, re-checking each one; otherwise this process walks
+            // the chain, re-checking it here against the same floor.
+            fetchGuarded(
+              net.fetch,
+              target.href,
+              {
+                method,
+                headers,
+                body: req?.body,
+                signal: controller.signal,
+                redirect: req?.redirect === 'manual' ? 'manual' : 'follow'
+              },
+              backendFloor
+            ),
             headDeadline
           ])
         } finally {

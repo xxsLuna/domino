@@ -321,7 +321,8 @@ const ko = {
   'load.httpFail': 'HTTP {status} {text} — {url}',
   'load.parseFail': '{name}을(를) 해석하지 못했습니다:\n{detail}',
   'load.parseLine': '{line}행: {msg}',
-  'load.parseMore': '…그 외 {n}건 — 전체 목록은 파일 진단에서 볼 수 있습니다'
+  'load.parseMore': '…그 외 {n}건 — 전체 목록은 파일 진단에서 볼 수 있습니다',
+  'net.blockedTarget': '보안 정책이 이 주소를 막았습니다: {url} — {why}'
 } as const
 
 export type MessageKey = keyof typeof ko
@@ -643,7 +644,8 @@ const en: Record<MessageKey, string> = {
   'load.httpFail': 'HTTP {status} {text} — {url}',
   'load.parseFail': 'Could not parse {name}:\n{detail}',
   'load.parseLine': 'line {line}: {msg}',
-  'load.parseMore': '… and {n} more — the file diagnostics dialog lists them all'
+  'load.parseMore': '… and {n} more — the file diagnostics dialog lists them all',
+  'net.blockedTarget': 'Security policy refused this target: {url} — {why}'
 }
 
 const zh: Record<MessageKey, string> = {
@@ -946,7 +948,8 @@ const zh: Record<MessageKey, string> = {
   'load.httpFail': 'HTTP {status} {text} — {url}',
   'load.parseFail': '无法解析 {name}：\n{detail}',
   'load.parseLine': '第 {line} 行：{msg}',
-  'load.parseMore': '…另有 {n} 条 —— 完整列表请见文件诊断'
+  'load.parseMore': '…另有 {n} 条 —— 完整列表请见文件诊断',
+  'net.blockedTarget': '安全策略拒绝了该目标：{url} — {why}'
 }
 
 const ja: Record<MessageKey, string> = {
@@ -1262,7 +1265,8 @@ const ja: Record<MessageKey, string> = {
   'load.httpFail': 'HTTP {status} {text} — {url}',
   'load.parseFail': '{name} を解析できませんでした：\n{detail}',
   'load.parseLine': '{line} 行：{msg}',
-  'load.parseMore': '…ほか {n} 件 — 一覧はファイル診断にあります'
+  'load.parseMore': '…ほか {n} 件 — 一覧はファイル診断にあります',
+  'net.blockedTarget': 'セキュリティポリシーがこの対象を拒否しました：{url} — {why}'
 }
 
 const ru: Record<MessageKey, string> = {
@@ -1582,7 +1586,8 @@ const ru: Record<MessageKey, string> = {
   'load.httpFail': 'HTTP {status} {text} — {url}',
   'load.parseFail': 'Не удалось разобрать {name}:\n{detail}',
   'load.parseLine': 'строка {line}: {msg}',
-  'load.parseMore': '…и ещё {n} — полный список в диагностике файла'
+  'load.parseMore': '…и ещё {n} — полный список в диагностике файла',
+  'net.blockedTarget': 'Политика безопасности запретила этот адрес: {url} — {why}'
 }
 
 export const MESSAGES: Record<Lang, Dict> = {

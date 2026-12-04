@@ -1,5 +1,6 @@
 import { httpFetch, readTextCapped } from '../net'
-import { externalTargetError } from '../net/external'
+import { assertBackendTarget, externalTargetError, remoteTargetError } from '../net/external'
+import { fetchGuarded, TargetBlockedError } from '../net/targets'
 import { parseFeed } from '../feeds/parse'
 
 /**
@@ -18,6 +19,12 @@ import { parseFeed } from '../feeds/parse'
  * ABSOLUTE URL may skip the allow list when @core/net/external vouches for it
  * (public https, not a private/internal host, no credentials). The login
  * token still never leaves the base origin, external or not.
+ *
+ * And neither gate hands a file a free pass on WHERE its own backend lives:
+ * the resolved target — including every redirect hop — goes past
+ * `assertBackendTarget`, so a `base_url` of `http://169.254.169.254/` or
+ * `http://svc.internal/` is refused instead of quietly reading cloud metadata
+ * into the model's context.
  */
 
 export interface ApiRuntime {
@@ -223,16 +230,25 @@ export async function executeApi(
   // allow pattern or an external call may reach another host, and that host
   // must never see the session's bearer token.
   const sendToken = Boolean(api.token) && originOf(url) === originOf(api.baseUrl ?? '')
+  // An external target rides the public fence (with the plain-http-on-this-
+  // machine carve-out); anything resolved against `base_url` rides the relaxed
+  // backend fence. Either way every hop is re-validated below.
+  const checker = externalAbsolute ? remoteTargetError : assertBackendTarget
   try {
-    const res = await httpFetch(url, {
-      method,
-      headers: {
-        'content-type': 'application/json',
-        ...(sendToken ? { authorization: `Bearer ${api.token}` } : {})
+    const res = await fetchGuarded(
+      httpFetch,
+      url,
+      {
+        method,
+        headers: {
+          'content-type': 'application/json',
+          ...(sendToken ? { authorization: `Bearer ${api.token}` } : {})
+        },
+        ...(req.body !== undefined && method !== 'GET' ? { body: JSON.stringify(req.body) } : {}),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
       },
-      ...(req.body !== undefined && method !== 'GET' ? { body: JSON.stringify(req.body) } : {}),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
-    })
+      checker
+    )
     const text = await readTextCapped(res, MAX_RESPONSE_CHARS)
     let data: unknown = text
     try {
@@ -246,6 +262,11 @@ export async function executeApi(
     }
     return { path: req.path, status: res.status, data, ms: Date.now() - started }
   } catch (err) {
+    // A refused target is a refusal, not a network failure: the model reads it
+    // as a repair hint and the runtime shows it as a failed source.
+    if (err instanceof TargetBlockedError) {
+      return { path: req.path, status: 403, data: { error: err.message }, ms: Date.now() - started }
+    }
     const message =
       (err as Error).name === 'TimeoutError' ? 'request timed out' : (err as Error).message
     return { path: req.path, status: 0, data: { error: message }, ms: Date.now() - started }

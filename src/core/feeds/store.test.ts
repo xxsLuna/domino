@@ -1,5 +1,15 @@
-import { describe, expect, it } from 'vitest'
-import { feedsKey, loadFeeds, normalizeFeedUrl, saveFeeds, MAX_FEEDS, type FeedEntry } from './store'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import {
+  feedsKey,
+  fetchFeed,
+  loadFeeds,
+  normalizeFeedUrl,
+  saveFeeds,
+  MAX_FEEDS,
+  type FeedEntry
+} from './store'
 import type { KeyValueStorage } from '../session/prefs'
 
 function memStorage(initial: Record<string, string> = {}): KeyValueStorage {
@@ -56,6 +66,53 @@ describe('normalizeFeedUrl', () => {
   it('rejects credentials hidden in the URL', () => {
     expect(normalizeFeedUrl('https://admin:s3cret@corp.example/feed.xml')).toBeNull()
     expect(normalizeFeedUrl('http://user@127.0.0.1:8787/feed.xml')).toBeNull()
+  })
+})
+
+describe('fetchFeed keeps its fence across redirects', () => {
+  // A feed that answers `302 Location: https://169.254.169.254/…` used to walk
+  // out of the fence on its own; `fetchGuarded` re-runs it per hop. The stub
+  // records every request, so a refusal that was never followed is visible.
+  let server: Server
+  let base = ''
+  const hits: string[] = []
+
+  beforeAll(async () => {
+    server = createServer((req, res) => {
+      const path = new URL(req.url ?? '/', 'http://stub.invalid').pathname
+      hits.push(path)
+      if (path === '/to-metadata') {
+        res.writeHead(302, { location: 'https://169.254.169.254/latest/meta-data/' })
+        res.end()
+        return
+      }
+      if (path === '/feed.xml') {
+        res.writeHead(200, { 'content-type': 'application/rss+xml' })
+        res.end('<?xml version="1.0"?><rss><channel><title>Feed</title></channel></rss>')
+        return
+      }
+      res.writeHead(404, {})
+      res.end()
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  })
+
+  afterAll(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  })
+
+  it('refuses a feed whose redirect leaves for the metadata range', async () => {
+    hits.length = 0
+    const r = await fetchFeed(`${base}/to-metadata`)
+    expect(r.status).toBe(0)
+    expect(r.error).toContain('feed URL must be https')
+    expect(hits).toEqual(['/to-metadata']) // the hop was never requested
+  })
+
+  it('still reads a feed that stays inside the fence', async () => {
+    const r = await fetchFeed(`${base}/feed.xml`)
+    expect(r.status).toBe(200) // (no DOMParser in the node env: parsing is null, the fetch is the point)
   })
 })
 

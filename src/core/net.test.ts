@@ -51,6 +51,17 @@ describe('bridgedFetch', () => {
     expect(seen[0].req.method).toBe('POST')
     expect(seen[0].req.body).toBe('{"x":1}')
     expect(Object.fromEntries(seen[0].req.headers)).toMatchObject({ authorization: 'Bearer k' })
+    expect(seen[0].req.redirect).toBe('follow')
+  })
+
+  it('carries redirect: "manual" so the caller can validate each hop itself', async () => {
+    const seen: Array<{ url: string; req: NetRequest }> = []
+    const f = bridgedFetch(
+      transport([{ type: 'head', status: 302, statusText: 'Found', headers: [['location', 'https://llm.example/next']] }, { type: 'end' }], seen)
+    )
+    const res = await f('https://llm.example/x', { redirect: 'manual' })
+    expect(res.status).toBe(302)
+    expect(seen[0].req.redirect).toBe('manual')
   })
 
   it('rejects like a browser network error when the request fails', async () => {
