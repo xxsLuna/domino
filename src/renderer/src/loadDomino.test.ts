@@ -54,3 +54,48 @@ describe('loadDomino warnings', () => {
     )
   })
 })
+
+describe('loadDomino [api] base_url fence', () => {
+  const fileWith = (baseUrl: string): string =>
+    [
+      '[meta]',
+      'name = Box',
+      'home = main',
+      '[api]',
+      `base_url = ${baseUrl}`,
+      'allow = /x',
+      '[data]',
+      'x = GET /x'
+    ].join('\n')
+  const TEXT = { type: 'text' as const, text: '' }
+
+  it('refuses a file whose backend is cloud metadata, with the translated message', () => {
+    expect(() => parseLoaded(fileWith('http://169.254.169.254'), TEXT)).toThrow(DominoLoadError)
+    try {
+      parseLoaded(fileWith('http://169.254.169.254'), TEXT)
+      expect.unreachable('a metadata backend must not open')
+    } catch (err) {
+      // i18n is mocked to the key itself: the message IS the catalog key, so the
+      // user never sees the guard's raw English.
+      expect((err as Error).message).toBe('net.blockedTarget')
+    }
+  })
+
+  it('opens the local and LAN backends files actually use', () => {
+    for (const base of [
+      'http://127.0.0.1:8787',
+      'http://localhost:3000',
+      'http://192.168.1.20:8000',
+      'http://nas.local:8080',
+      'https://api.example.com'
+    ]) {
+      expect(parseLoaded(fileWith(base), TEXT)?.domino.api.baseUrl, base).toBe(base)
+    }
+  })
+
+  it('fails the same way through loadAndParse (so every open path fences)', async () => {
+    await expect(
+      loadAndParse({ type: 'text', text: fileWith('https://crm.internal') })
+    ).rejects.toBeInstanceOf(DominoLoadError)
+  })
+})

@@ -4,12 +4,21 @@ import type { DominoFile, ParseError } from '@core/domino/types'
 import type { DominoSource } from '@core/session/prefs'
 import { clearCachedText, getCachedText, putCachedText } from '@core/session/registry'
 import { httpFetch, readTextCapped } from '@core/net'
+import { assertBackendTarget, remoteTargetError } from '@core/net/external'
+import { fetchGuarded, TargetBlockedError } from '@core/net/targets'
 import { getStorage, isElectron } from './platform'
 
 /**
  * Resolves a DominoSource into raw text, then parses it.
  * Handles domino:// (inline `c=` payload or remote host), plain http(s)
  * .domino URLs, local files (Electron) and raw text (web uploads).
+ *
+ * A file fetched from the network is fetched behind the public fence
+ * (@core/net/external): a `.domino` link may name a public host, never a LAN
+ * or metadata one — and never a redirect into one. Its `[api] base_url` is
+ * fenced too, as the first thing checked after parsing: it may name a local or
+ * LAN backend, but a file that points the whole app at cloud metadata does not
+ * open at all. It says why, in the user's language.
  */
 
 export interface LoadedDomino {
@@ -94,8 +103,18 @@ const MAX_DOMINO_CHARS = 4_000_000
 async function fetchRemote(url: string): Promise<string> {
   let res: Response
   try {
-    res = await httpFetch(url, { signal: AbortSignal.timeout(30_000) })
+    res = await fetchGuarded(
+      httpFetch,
+      url,
+      { signal: AbortSignal.timeout(30_000) },
+      remoteTargetError
+    )
   } catch (err) {
+    // A refused target (or a refused redirect hop) is a decision, not a
+    // network failure — it gets its own translated sentence.
+    if (err instanceof TargetBlockedError) {
+      throw new DominoLoadError(t('net.blockedTarget', { url: err.target, why: err.why }))
+    }
     throw new DominoLoadError(t('load.reqFail', { msg: (err as Error).message }))
   }
   if (!res.ok)
@@ -105,6 +124,19 @@ async function fetchRemote(url: string): Promise<string> {
     throw new DominoLoadError(t('load.tooBigUrl', { max: MAX_DOMINO_CHARS, url }))
   }
   return text
+}
+
+/** A `[api] base_url` the backend fence refuses, with the words to say so. */
+function blockedBackend(baseUrl: string | undefined): { url: string; why: string } | null {
+  if (!baseUrl) return null
+  let u: URL
+  try {
+    u = new URL(baseUrl)
+  } catch {
+    return null // not an absolute URL: resolveEndpoint already refuses it, per call
+  }
+  const why = assertBackendTarget(u)
+  return why ? { url: baseUrl, why } : null
 }
 
 export async function loadAndParse(source: DominoSource): Promise<LoadedDomino> {
@@ -169,6 +201,9 @@ export async function loadAndParse(source: DominoSource): Promise<LoadedDomino> 
 export function parseLoaded(text: string, source: DominoSource): LoadedDomino | null {
   const result = parseDomino(text)
   if (!result.ok || !result.domino) return null
+  // The file opens only if its own backend is a place this app may talk to.
+  const blocked = blockedBackend(result.domino.api.baseUrl)
+  if (blocked) throw new DominoLoadError(t('net.blockedTarget', blocked))
   return {
     domino: result.domino,
     source,

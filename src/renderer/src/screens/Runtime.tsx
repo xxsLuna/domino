@@ -143,6 +143,8 @@ import {
 import { createAdapter, needsApiKey, type ChatMessage, type LLMConfig } from '@core/llm'
 import { effectiveReasoning, nextReasoningLevel } from '@core/llm/reasoning'
 import { httpFetch, readTextCapped } from '@core/net'
+import { assertBackendTarget } from '@core/net/external'
+import { fetchGuarded, TargetBlockedError } from '@core/net/targets'
 import {
   hashContext,
   historyKey,
@@ -196,6 +198,7 @@ import {
   loadFeeds,
   normalizeFeedUrl,
   saveFeeds,
+  FEED_TARGET_NOTE,
   MAX_FEEDS,
   type FeedEntry
 } from '@core/feeds/store'
@@ -1279,7 +1282,7 @@ export function Runtime({
           if (!url) return // not ready: the URL state input is still empty
           const norm = normalizeFeedUrl(url)
           if (!norm) {
-            commit({ error: 'feed URL must be https (plain http only on localhost)' })
+            commit({ error: FEED_TARGET_NOTE })
             return
           }
           const result = await fetchFeed(norm)
@@ -3046,12 +3049,17 @@ export function Runtime({
         if (!loginUrl) {
           throw new Error(t('rt.loginBadEndpoint'))
         }
-        const res = await httpFetch(loginUrl, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(data),
-          signal: AbortSignal.timeout(30_000)
-        })
+        const res = await fetchGuarded(
+          httpFetch,
+          loginUrl,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(data),
+            signal: AbortSignal.timeout(30_000)
+          },
+          assertBackendTarget
+        )
         let body: unknown = null
         const text = await readTextCapped(res, 256_000)
         try {
@@ -3099,7 +3107,14 @@ export function Runtime({
       } catch (err) {
         loginBusyRef.current = false
         setStreaming(false)
-        setError({ message: t('rt.loginFail', { msg: (err as Error).message }) })
+        // A refused backend address gets the sentence the policy module wrote,
+        // not a raw network error the user can't read.
+        setError({
+          message:
+            err instanceof TargetBlockedError
+              ? t('net.blockedTarget', { url: err.target, why: err.why })
+              : t('rt.loginFail', { msg: (err as Error).message })
+        })
       }
     },
     [domino, enterAuthState, runTurn, storage]

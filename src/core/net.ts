@@ -21,6 +21,12 @@ export interface NetRequest {
   method: string
   headers: Array<[string, string]>
   body?: string
+  /**
+   * Redirect mode, carried so a guarded fetch can validate each hop itself:
+   * `'manual'` means the caller follows redirects (and re-checks every target),
+   * so the shell must hand it the 3xx instead of chasing it.
+   */
+  redirect?: RequestRedirect
 }
 
 /** Response events streamed back for one request, in order. */
@@ -99,7 +105,12 @@ export function bridgedFetch(transport: NetTransport): typeof fetch {
 
       const cancel = transport(
         request.url,
-        { method: request.method, headers: [...request.headers], body: body ?? undefined },
+        {
+          method: request.method,
+          headers: [...request.headers],
+          body: body ?? undefined,
+          redirect: request.redirect
+        },
         (e) => {
           switch (e.type) {
             case 'head':

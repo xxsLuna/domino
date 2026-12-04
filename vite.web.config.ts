@@ -5,7 +5,12 @@ import { execSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { resolve } from 'node:path'
-import { isLoopbackHost, isPrivateHost } from './src/core/net/external'
+import {
+  assertBackendTarget,
+  assertPublicTarget,
+  isLoopbackHost,
+  isPrivateHost
+} from './src/core/net/external'
 
 /**
  * Plain web build (browser + Capacitor/Android webview).
@@ -84,14 +89,15 @@ const CLIENT_VALUE = 'domino-web'
  * Location header itself — straight around the relay and back into CORS. Each
  * hop is re-validated here instead.
  *
- * SSRF guard depends on where the RELAY itself is served. A loopback-hosted
- * relay (vite dev/preview on this machine) forwards http/https to any host:
- * local dev backends (the mock on 127.0.0.1, Ollama, LAN services) predate
- * the relay and would otherwise be cut off — the page made these calls
- * directly before it existed, and the CSRF gate still applies. A relay
- * deployed on a public host keeps the strict rules: https only, no
- * loopback/private/link-local targets, five redirect hops max, response
- * bodies capped. "Loopback-hosted" is judged from the Host header only when
+ * SSRF guard comes from @core/net/external and depends on where the RELAY
+ * itself is served. A loopback-hosted relay (vite dev/preview on this machine)
+ * rides `assertBackendTarget`: local dev backends (the mock on 127.0.0.1,
+ * Ollama, LAN services) predate the relay and must keep working, so loopback,
+ * RFC1918 and `.local` are allowed — cloud metadata, link-local, `*.internal`,
+ * `0.0.0.0/8` and CGNAT are not, and neither is `user:pass@`. A relay deployed
+ * on a public host rides `assertPublicTarget`: https only, public addresses
+ * only. Either way, five redirect hops max and response bodies capped.
+ * "Loopback-hosted" is judged from the Host header only when
  * it NUMERICALLY names the loopback, and every request must carry a
  * loopback/LAN Host (hostAllowed) — otherwise a DNS-rebinding domain pointed
  * at this server, or a tunnel past vite's host-allowlist, would pick the
@@ -102,9 +108,18 @@ const RELAY_MAX_BYTES = 8 * 1024 * 1024
 const RELAY_MAX_HOPS = 5
 const RELAY_MAX_REQUEST_BYTES = 1024 * 1024
 
-/** Same fence the core applies to `[api] external` targets (shared module). */
-function isPrivateRelayHost(hostname: string): boolean {
-  return isPrivateHost(hostname) || isLoopbackHost(hostname)
+/**
+ * True when the relay's own request host is this machine (dev/preview).
+ * Only the NUMERIC loopback forms count: `127.rebinding.example` is a
+ * hostname, not 127.0.0.1 — treating it as local would hand a rebinding page
+ * the permissive mode and every loopback service on this machine.
+ */
+function relayIsLocal(hostHeader: string | string[] | undefined): boolean {
+  const h = hostHeaderName(hostHeader)
+  if (h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h === 'ip6-localhost') {
+    return true
+  }
+  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)
 }
 
 /**
@@ -133,19 +148,12 @@ function hostAllowed(hostHeader: string | string[] | undefined): boolean {
 }
 
 /**
- * True when the relay's own request host is this machine (dev/preview).
- * Only the NUMERIC loopback forms count: `127.rebinding.example` is a
- * hostname, not 127.0.0.1 — treating it as local would hand a rebinding page
- * the permissive mode and every loopback service on this machine.
+ * The fence for one relay target, from the shared policy module, chosen by
+ * where the relay runs: a relay on this machine rides the relaxed
+ * `[api] base_url` policy (its own backends are local ones), a relay on a
+ * public host rides the strict public policy (there a private target is the
+ * deployer's metadata). Both refuse credentials in the URL.
  */
-function relayIsLocal(hostHeader: string | string[] | undefined): boolean {
-  const h = hostHeaderName(hostHeader)
-  if (h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h === 'ip6-localhost') {
-    return true
-  }
-  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)
-}
-
 function relayTarget(raw: string | null, localRelay: boolean): URL | null {
   if (!raw) return null
   let u: URL
@@ -154,11 +162,8 @@ function relayTarget(raw: string | null, localRelay: boolean): URL | null {
   } catch {
     return null
   }
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') return null
-  if (localRelay) return u
-  if (u.protocol !== 'https:') return null
-  if (isPrivateRelayHost(u.hostname)) return null
-  return u
+  const why = (localRelay ? assertBackendTarget : assertPublicTarget)(u)
+  return why === null ? u : null
 }
 
 /**

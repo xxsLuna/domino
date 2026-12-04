@@ -189,6 +189,71 @@ describe('executeApi [api] external = https', () => {
   })
 })
 
+describe('executeApi [api] base_url fence', () => {
+  afterEach(() => {
+    setHttpFetch((input, init) => globalThis.fetch(input, init))
+  })
+  const FETCHED: string[] = []
+  beforeEach(() => {
+    FETCHED.length = 0
+    setHttpFetch(async (input) => {
+      FETCHED.push(String(input))
+      return new Response('{"ok":true}', { status: 200 })
+    })
+  })
+  const api = (baseUrl: string): { baseUrl: string; allow: string[]; token: null } => ({
+    baseUrl,
+    allow: ['/leads'],
+    token: null
+  })
+
+  it('refuses a base_url that names cloud metadata, before the first request', async () => {
+    for (const baseUrl of [
+      'http://169.254.169.254',
+      'https://[fe80::1]:8443',
+      'https://crm.internal',
+      'http://0.0.0.0:9000',
+      'http://100.64.0.1:9000',
+      'http://u:p@127.0.0.1:8787'
+    ]) {
+      const r = await executeApi(api(baseUrl), { path: '/leads' })
+      expect(r.status, baseUrl).toBe(403)
+      expect((r.data as { error: string }).error, baseUrl).toBeTruthy()
+    }
+    expect(FETCHED).toHaveLength(0)
+  })
+
+  it('still talks to the local and LAN backends files actually use', async () => {
+    for (const [baseUrl, sent] of [
+      ['http://127.0.0.1:8787', 'http://127.0.0.1:8787/leads'],
+      ['http://localhost:3000', 'http://localhost:3000/leads'],
+      ['http://192.168.1.20:8000', 'http://192.168.1.20:8000/leads'],
+      ['http://[fd12::5]:8080', 'http://[fd12::5]:8080/leads'],
+      ['http://nas.local:8080', 'http://nas.local:8080/leads'],
+      ['https://api.example.com', 'https://api.example.com/leads']
+    ]) {
+      const r = await executeApi(api(baseUrl), { path: '/leads' })
+      expect(r.status, baseUrl).toBe(200)
+      expect(FETCHED.at(-1)).toBe(sent)
+    }
+  })
+
+  it('refuses a redirect out of the allowed range and reports it as a refusal', async () => {
+    let calls = 0
+    setHttpFetch(async () => {
+      calls++
+      return new Response(null, {
+        status: 302,
+        headers: { location: 'https://169.254.169.254/latest/meta-data/' }
+      })
+    })
+    const r = await executeApi(api('https://api.example.com'), { path: '/leads' })
+    expect(calls).toBe(1) // the hop was answered, never followed
+    expect(r.status).toBe(403)
+    expect((r.data as { error: string }).error).toContain('link-local')
+  })
+})
+
 describe('resolveEndpoint', () => {
   it('joins base_url and path', () => {
     expect(resolveEndpoint('/leads', 'https://api.example.com/v1')).toBe(

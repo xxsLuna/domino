@@ -1,5 +1,6 @@
 import { httpFetch, readTextCapped } from '../net'
-import { isLoopbackHost, isPrivateHost } from '../net/external'
+import { isLoopbackHost, isPrivateHost, type TargetChecker } from '../net/external'
+import { fetchGuarded } from '../net/targets'
 import type { KeyValueStorage } from '../session/prefs'
 import { parseFeed, type FeedData } from './parse'
 
@@ -29,7 +30,9 @@ export function feedsKey(dominoId: string): string {
 // (Electron's main process opens http only on loopback, the local dev relay
 // likewise). FEED sources fetch directly — no [api] guard runs on their way —
 // so they need the same fence here: a shared .domino must not turn the app
-// into a probe for cloud metadata (169.254) or LAN services.
+// into a probe for cloud metadata (169.254) or LAN services. The fence is
+// re-applied to every redirect hop (@core/net/targets), or a public feed's
+// `302 Location:` would walk past it.
 /** https everywhere; plain http only on this machine (dev mocks, local NAS readers). */
 export function normalizeFeedUrl(raw: string): string | null {
   const trimmed = raw.trim()
@@ -46,6 +49,12 @@ export function normalizeFeedUrl(raw: string): string | null {
   if (u.protocol === 'http:' && isLoopbackHost(u.hostname)) return u.href
   return null
 }
+
+/** What the feed fence says when it refuses a target (or one of its hops). */
+export const FEED_TARGET_NOTE = 'feed URL must be https (plain http only on localhost)'
+
+const feedTarget: TargetChecker = (u) =>
+  normalizeFeedUrl(u.href) === null ? FEED_TARGET_NOTE : null
 
 /** Load persisted subscriptions; any unreadable or malformed entry is forgotten. */
 export async function loadFeeds(storage: KeyValueStorage, dominoId: string): Promise<FeedEntry[]> {
@@ -102,15 +111,21 @@ export interface FeedFetchResult {
 /**
  * Fetch and parse one feed URL. Runs on the runtime's own authority — the
  * author declared this URL in [data] or the user typed it into this app — so
- * it never touches the [api] allow gate and never carries the auth token.
+ * it never touches the [api] allow gate and never carries the auth token. Its
+ * own fence (`normalizeFeedUrl`) applies to the URL and to every hop.
  */
 export async function fetchFeed(url: string, title = url): Promise<FeedFetchResult> {
   const started = Date.now()
   try {
-    const res = await httpFetch(url, {
-      headers: { accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml' },
-      signal: AbortSignal.timeout(30_000)
-    })
+    const res = await fetchGuarded(
+      httpFetch,
+      url,
+      {
+        headers: { accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml' },
+        signal: AbortSignal.timeout(30_000)
+      },
+      feedTarget
+    )
     if (!res.ok) {
       return { entry: { url, title }, data: null, status: res.status, ms: Date.now() - started }
     }
