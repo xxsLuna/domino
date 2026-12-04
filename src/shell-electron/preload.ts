@@ -46,11 +46,26 @@ export interface DominoBridge {
   }
 }
 
+// An open request can land after this page committed but before the app's
+// effect calls onOpenFile (main flushes on did-finish-load, React registers
+// later). Preload runs before every page script, so it catches any such
+// message and hands the newest one over the moment a callback exists —
+// otherwise a reload would silently swallow the file that triggered it.
+let stashedOpenFile: string | null = null
+ipcRenderer.on('domino:open-file', (_e, filePath: string) => {
+  stashedOpenFile = filePath
+})
+
 const bridge: DominoBridge = {
   readFile: (filePath) => ipcRenderer.invoke('domino:read-file', filePath),
   readFileUrl: (fileUrl) => ipcRenderer.invoke('domino:read-file-url', fileUrl),
   onOpenFile: (cb) => {
     ipcRenderer.on('domino:open-file', (_e, filePath: string) => cb(filePath))
+    if (stashedOpenFile !== null) {
+      const filePath = stashedOpenFile
+      stashedOpenFile = null
+      cb(filePath)
+    }
   },
   secure: {
     get: (key) => ipcRenderer.invoke('secure:get', key),
