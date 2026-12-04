@@ -1,0 +1,137 @@
+import { EventEmitter } from 'node:events'
+
+/**
+ * A fake `electron` module for main-flow tests: enough app, BrowserWindow,
+ * ipcMain, Menu, protocol, net, safeStorage and shell for main.ts to load and
+ * run, with no real window. Tests drive the webContents load events by hand
+ * (`emit('did-start-loading')` and friends) and assert on what got `send`.
+ */
+
+export interface SentMessage {
+  channel: string
+  args: unknown[]
+}
+
+class FakeWebContents extends EventEmitter {
+  destroyed = false
+  readonly sent: SentMessage[] = []
+  getURL(): string {
+    return 'file:///app/renderer/index.html'
+  }
+  isDestroyed(): boolean {
+    return this.destroyed
+  }
+  send(channel: string, ...args: unknown[]): void {
+    this.sent.push({ channel, args })
+  }
+  setWindowOpenHandler(): void {}
+}
+
+class FakeBrowserWindow extends EventEmitter {
+  static all: FakeBrowserWindow[] = []
+  readonly webContents = new FakeWebContents()
+  destroyed = false
+
+  constructor(_opts?: unknown) {
+    super()
+    void _opts
+    FakeBrowserWindow.all.push(this)
+  }
+
+  static getAllWindows(): FakeBrowserWindow[] {
+    return FakeBrowserWindow.all.filter((w) => !w.destroyed)
+  }
+
+  loadFile(): void {}
+  loadURL(): void {}
+  show(): void {}
+  isDestroyed(): boolean {
+    return this.destroyed
+  }
+  isMinimized(): boolean {
+    return false
+  }
+  restore(): void {}
+  focus(): void {}
+
+  /** The close the tests simulate: gone now, no flush-hold dance. */
+  close(): void {
+    this.destroyed = true
+    this.webContents.destroyed = true
+    this.emit('closed')
+  }
+}
+
+class FakeIpcMain {
+  readonly handlers = new Map<string, unknown>()
+  handle(channel: string, fn: unknown): void {
+    this.handlers.set(channel, fn)
+  }
+  on(): void {}
+  removeListener(): void {}
+}
+
+class FakeApp extends EventEmitter {
+  quitCalls = 0
+  userDataDir = process.cwd()
+  setName(): void {}
+  getName(): string {
+    return 'domino'
+  }
+  getVersion(): string {
+    return '0.0.0-test'
+  }
+  requestSingleInstanceLock(): boolean {
+    return true
+  }
+  isReady(): boolean {
+    return true
+  }
+  whenReady(): Promise<void> {
+    return Promise.resolve()
+  }
+  quit(): void {
+    this.quitCalls++
+  }
+  setAboutPanelOptions(): void {}
+  getPath(_name: string): string {
+    return this.userDataDir
+  }
+}
+
+export const app = new FakeApp()
+export const BrowserWindow = FakeBrowserWindow
+export const ipcMain = new FakeIpcMain()
+export const Menu = {
+  setApplicationMenu(): void {},
+  buildFromTemplate: (template: unknown): unknown => template
+}
+export const nativeTheme = { shouldUseDarkColors: false }
+export const protocol = {
+  registerSchemesAsPrivileged(): void {},
+  handle(_scheme: string, _handler: unknown): boolean {
+    void _scheme
+    void _handler
+    return true
+  }
+}
+export const net = {
+  fetch: async (): Promise<Response> => new Response('')
+}
+export const safeStorage = {
+  isEncryptionAvailable: (): boolean => false
+}
+export const shell = {
+  openExternal: async (_url: string): Promise<void> => {
+    void _url
+  }
+}
+
+/** Wipe one test's app so the next `import('./main')` starts from zero. */
+export function resetFakeElectron(userDataDir: string): void {
+  FakeBrowserWindow.all = []
+  app.removeAllListeners()
+  app.quitCalls = 0
+  app.userDataDir = userDataDir
+  ipcMain.handlers.clear()
+}
