@@ -498,8 +498,14 @@
    re-runs the centering and shoves the whole card down. Both alert kinds are
    pinned to the top of the page instead — the runtime's own error banner, and
    the agent's Alert cell (absolute grid children leave the track layout
-   untouched, so the centered block never moves). */
-.runtime-body[data-centered] > .runtime-banner {
+   untouched, so the centered block never moves). The runtime banners live in
+   ONE floated column: several may show at once, and siblings stacked in flow
+   never paint over each other's buttons. */
+.runtime-banners {
+  display: flex;
+  flex-direction: column;
+}
+.runtime-body[data-centered] > .runtime-banners {
   position: absolute;
   top: 0;
   right: 0;
@@ -513,8 +519,8 @@
   left: 16px;
   z-index: 4;
 }
-/* When both show, drop the agent alert below the runtime banner. */
-.runtime-body[data-centered]:has(> .runtime-banner) .grid-cell[data-node='Alert'] {
+/* When both show, drop the agent alert below the runtime banners. */
+.runtime-body[data-centered]:has(.runtime-banners > .runtime-banner) .grid-cell[data-node='Alert'] {
   top: 72px;
 }
 

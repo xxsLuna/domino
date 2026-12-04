@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { seedMockLlm, submitEdit } from './helpers'
+import { dismissConsent, seedMockLlm, submitEdit } from './helpers'
 
 const ROW_APP = 'http://localhost:8790/rowapp.domino'
 
@@ -20,6 +20,7 @@ test.describe('an edit never deletes the records on screen', () => {
     await page.goto('/')
     await page.getByLabel('domino URL').fill(ROW_APP)
     await page.getByRole('button', { name: '열기' }).click()
+    await dismissConsent(page)
 
     const rows = page.locator('.runtime-body ul li button')
     await expect(rows.first()).toBeVisible({ timeout: 20_000 })
@@ -52,6 +53,7 @@ test.describe('an edit never deletes the records on screen', () => {
     await page.goto('/')
     await page.getByLabel('domino URL').fill(ROW_APP)
     await page.getByRole('button', { name: '열기' }).click()
+    await dismissConsent(page)
 
     const rows = page.locator('.runtime-body ul li button')
     await expect(rows.first()).toBeVisible({ timeout: 20_000 })

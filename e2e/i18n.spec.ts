@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { login, openExample, seedMockLlm, waitForQuietStats } from './helpers'
+import { dismissConsent, login, openExample, seedMockLlm, waitForQuietStats } from './helpers'
 
 /**
  * Language UX + settings management coverage:
@@ -86,6 +86,7 @@ test.describe('per-domino LLM override', () => {
     await page.goto('/')
     await page.getByLabel('domino URL').fill('http://localhost:8790/app.domino')
     await page.getByRole('button', { name: '열기' }).click()
+    await dismissConsent(page)
     await expect(page.locator('.runtime')).toBeVisible({ timeout: 25_000 })
     // The language offer only appears once a screen settles — the settle signal.
     await expect(page.locator('.runtime-banner').first()).toBeVisible({ timeout: 25_000 })

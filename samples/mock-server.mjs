@@ -16,6 +16,9 @@ const PORT = Number(process.env.PORT ?? 8787)
 const CHUNK_MS = Number(process.env.CHUNK_MS ?? 12)
 const stats = { llm: 0, login: 0, leads: 0, edits: 0 }
 
+/** Serves of /changed.domino — the first fetch has no external, later ones do. */
+let changedServes = 0
+
 const LEADS = [
   { id: 'lead-1', name: 'Ana Ruiz', title: 'Head of Ops', company: 'Northwind', stage: 'Qualified', owner: 'Luna Kim', value: '$12,400', email: 'ana@northwind.test', score: 82 },
   { id: 'lead-2', name: 'Ken Sato', title: 'CTO', company: 'Acme Co', stage: 'Proposal', owner: 'Jae Park', value: '$8,900', email: 'ken@acme.test', score: 74 },
@@ -731,6 +734,9 @@ const server = createServer(async (req, res) => {
         '[api]',
         `base_url = ${origin}`,
         'allow = /login, /leads, /leads/*, /me',
+        // The consent spec's private-base + external fixture: the same app,
+        // opting into outbound calls.
+        ...(url.searchParams.has('external') ? ['external = https'] : []),
         '[ui]',
         `theme = ${url.searchParams.get('theme') ?? 'auto'}`,
         `primary = ${url.searchParams.get('primary') ?? '#4f46e5'}`,
@@ -769,6 +775,37 @@ const server = createServer(async (req, res) => {
         '',
         '[guide]',
         'Tapping a List row opens the memo page; bind its title/body to {"$data":"memo.title"} / {"$data":"memo.body"} — the runtime parks the record id in {selected} itself.'
+      ].join('\n')
+    )
+    return
+  }
+
+  // ChangedCRM: the open-consent fixture. The FIRST fetch has no `external`;
+  // every later one serves the same definition with it added — the file that
+  // silently gains external must be asked about again. POST /changed-reset
+  // rewinds it, so a reused server still starts a fresh story.
+  if (url.pathname === '/changed-reset' && req.method === 'POST') {
+    changedServes = 0
+    return json(res, 200, { changedServes })
+  }
+
+  if (url.pathname === '/changed.domino' && req.method === 'GET') {
+    const origin = `http://127.0.0.1:${PORT}`
+    changedServes++
+    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', ...cors })
+    res.end(
+      [
+        `; ChangedCRM serve ${changedServes}: external appears from the second fetch on.`,
+        '[meta]',
+        'name = ChangedCRM',
+        'home = main',
+        '[api]',
+        `base_url = ${origin}`,
+        'allow = /leads',
+        ...(changedServes > 1 ? ['external = https'] : []),
+        '[ui]',
+        'theme = light',
+        ''
       ].join('\n')
     )
     return

@@ -67,14 +67,26 @@ export async function seedMockLlm(page: Page): Promise<void> {
   })
 }
 
-/** Home → open the mock app by URL (no dependency on recents). */
+/** Home → open the mock app by URL (no dependency on recents). The first
+ *  open of a fresh context passes the open-consent confirmation ("Open this
+ *  app?"); a remembered one goes straight through. */
 export async function openExample(page: Page): Promise<void> {
   await page.goto('/')
   await page.getByLabel('domino URL').fill(APP_DOMINO)
   await page.getByRole('button', { name: '열기' }).click()
+  await dismissConsent(page)
   await expect(page.getByRole('heading', { name: /Sign in to ExampleCRM/ })).toBeVisible({
     timeout: 20_000
   })
+}
+
+/** Click the confirmation's Open when one is up (consent is per context). */
+export async function dismissConsent(page: Page): Promise<void> {
+  const dialog = page.getByRole('dialog', { name: '이 앱을 열까요?' })
+  await dialog
+    .waitFor({ state: 'visible', timeout: 2_000 })
+    .then(() => dialog.getByRole('button', { name: '열기' }).click())
+    .catch(() => undefined)
 }
 
 /** Submit any credentials — the mock accepts them and lands on the dashboard.

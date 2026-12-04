@@ -1,0 +1,10 @@
+; A local fixture for the open-consent spec: picked through the file input,
+; it must open with no confirmation at all.
+[meta]
+name = LocalCRM
+home = main
+[api]
+base_url = http://127.0.0.1:8790
+allow = /leads
+[ui]
+theme = light

@@ -1,5 +1,5 @@
 import { isAllowed } from '../agent/api'
-import { externalTargetError } from '../net/external'
+import { classifyHost, externalTargetError } from '../net/external'
 import { isUrlTemplate } from '../runtime/dataSources'
 import { applyScript, buildScriptContext } from './script'
 import type { DominoFile, ParseError } from './types'
@@ -142,6 +142,28 @@ export function lintDomino(domino: DominoFile, lineOf: LineOf = () => 1): ParseE
     const problem = allowNote(rule.command.endpoint)
     if (problem) {
       out.push({ line: rule.line, message: `[script] call ${rule.command.endpoint} ${problem}` })
+    }
+  }
+
+  /* ------------------- external sends what it reads, outward ------------------- */
+  // `external = https` may address any public host — the diagnostics banner
+  // says so once (warnings are shown once per definition). A PRIVATE base_url
+  // is the sharper case — read the user's own LAN backend, post it out — and
+  // that one gets its sentence inside the open-confirmation modal instead, so
+  // no duplicate line here for it.
+  if (domino.api.external) {
+    let base: URL | null
+    try {
+      base = domino.api.baseUrl ? new URL(domino.api.baseUrl) : null
+    } catch {
+      base = null // resolveEndpoint refuses it per call; that note already fired
+    }
+    if (!base || classifyHost(base.hostname) === 'public') {
+      out.push({
+        line: lineOf('api', 'external'),
+        message:
+          '[api] external = https — this app may send requests to any https host (not a whitelist)'
+      })
     }
   }
 

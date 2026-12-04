@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { login, openExample, seedMockLlm, submitEdit } from './helpers'
+import { dismissConsent, login, openExample, seedMockLlm, submitEdit } from './helpers'
 
 test.describe('screen history drawer', () => {
   test.use({ viewport: { width: 1280, height: 720 } })
@@ -59,6 +59,7 @@ test.describe('screen history drawer', () => {
     await page.reload()
     await page.getByLabel('domino URL').fill('http://localhost:8790/app.domino')
     await page.getByRole('button', { name: '열기' }).click()
+    await dismissConsent(page)
     await expect(page.getByRole('button', { name: '화면 히스토리' })).toBeVisible({ timeout: 20_000 })
     await page.getByRole('button', { name: '화면 히스토리' }).click()
     const restoredRows = page.locator('.history-panel.is-open .history-item')

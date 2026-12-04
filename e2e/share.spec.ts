@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { seedMockLlm } from './helpers'
+import { dismissConsent, seedMockLlm } from './helpers'
 
 test.describe('share link', () => {
   test.use({
@@ -12,6 +12,7 @@ test.describe('share link', () => {
     await page.goto('/')
     await page.getByLabel('domino URL').fill('http://localhost:8790/app.domino')
     await page.getByRole('button', { name: '열기' }).click()
+    await dismissConsent(page)
     await expect(page.locator('.runtime')).toBeVisible({ timeout: 25_000 })
 
     const offer = page.locator('.runtime-banner')
@@ -30,6 +31,7 @@ test.describe('share link', () => {
     await page.getByRole('button', { name: 'domino 닫기' }).click()
     await page.getByLabel('domino URL').fill(link)
     await page.getByRole('button', { name: '열기' }).click()
+    await dismissConsent(page)
     await expect(page.locator('.runtime')).toBeVisible({ timeout: 25_000 })
     await expect(page.getByText('ExampleCRM').first()).toBeVisible()
   })

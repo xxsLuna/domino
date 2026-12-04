@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button, Card, InputGroup, Spinner, TextField, Tooltip } from '@heroui/react'
 import { loadRecents, pushRecent, type DominoSource, type RecentEntry } from '@core/session/prefs'
+import { OpenCancelledError } from '@core/session/openConsent'
 import { Alert } from '@core/ui/components'
 import { Icon } from '@core/ui/icons'
 import { DEMO_DOMINO_TEXT } from '../demoDomino'
@@ -49,6 +50,8 @@ export function Welcome({
       setRecents(await loadRecents(storage))
       onLoaded(loaded)
     } catch (err) {
+      // A consent Cancel is an answer, not a failure: the banner stays quiet.
+      if (err instanceof OpenCancelledError) return
       setError(err instanceof DominoLoadError ? err.message : (err as Error).message)
     } finally {
       setBusy(false)

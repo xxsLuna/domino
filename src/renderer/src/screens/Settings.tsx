@@ -27,8 +27,11 @@ import {
   defaultLlmConfig,
   loadTokenWarn,
   saveLlmConfig,
-  saveTokenWarn
+  saveTokenWarn,
+  type DominoSource
 } from '@core/session/prefs'
+import { clearConsent, lookupConsent, recordConsent } from '@core/session/openConsent'
+import type { LoadedOpenConsent } from '../loadDomino'
 import {
   clearAllDominoData,
   clearDominoData,
@@ -46,9 +49,18 @@ interface SettingsProps {
   config: LLMConfig
   /** Open domino — enables the per-domino LLM override section. */
   dominoId?: string | null
+  /**
+   * The open-consent answer for the open file (foreign opens only) — enables
+   * the external-access consent section when the file declared `external`.
+   */
+  openConsent?: LoadedOpenConsent | null
+  /** The open file's source: consent (per file) is keyed to it. */
+  consentSource?: DominoSource | null
   onSaved: (config: LLMConfig) => void
   /** Called after the per-domino override is saved or cleared. */
   onDominoChanged?: () => void
+  /** Consent just flipped to allow: reopen the open file with external on. */
+  onConsentAllowed?: () => void
   onClose: () => void
 }
 
@@ -163,8 +175,11 @@ function DominoRow({
 export function Settings({
   config,
   dominoId,
+  openConsent,
+  consentSource,
   onSaved,
   onDominoChanged,
+  onConsentAllowed,
   onClose
 }: SettingsProps): React.JSX.Element {
   const [draft, setDraft] = useState<LLMConfig>({ ...config })
@@ -182,6 +197,13 @@ export function Settings({
   // accidentally rewrites the override (and vice versa).
   const [useOverride, setUseOverride] = useState(false)
   const [ovDraft, setOvDraft] = useState<LLMConfig | null>(null)
+  /**
+   * The open file's recorded consent for its CURRENT definition: true allowed,
+   * false refused, null no answer on record (the next open asks again).
+   */
+  const [consentAllowed, setConsentAllowed] = useState<boolean | null>(null)
+  const consentVisible =
+    openConsent?.externalDeclared === true && consentSource !== null && consentSource !== undefined
   const meta = PROVIDER_META[draft.provider]
   const { pref, setPref } = useI18n()
 
@@ -204,6 +226,19 @@ export function Settings({
     // Only when the dialog (re)opens for a domino — config edits don't re-read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dominoId])
+
+  // Open consent for the file's CURRENT definition: the stored answer shows
+  // its real state (a changed definition reads as "no answer", which it is).
+  useEffect(() => {
+    if (!consentVisible || !openConsent || !consentSource) return
+    let live = true
+    void lookupConsent(getStorage(), consentSource, openConsent.hash)
+      .then((entry) => live && setConsentAllowed(entry ? entry.a === 'allow' : null))
+      .catch(() => live && setConsentAllowed(null))
+    return () => {
+      live = false
+    }
+  }, [consentVisible, openConsent, consentSource])
 
   const toggleOverride = (on: boolean): void => {
     setUseOverride(on)
@@ -545,6 +580,50 @@ export function Settings({
                     </div>
                   </div>
                 ) : null}
+              </section>
+            ) : null}
+
+            {/* --------------------- open consent (external) --------------------- */}
+            {consentVisible && openConsent && consentSource ? (
+              <section aria-label={t('set.consentTitle')} className="storage-section">
+                <h4 className="storage-heading">{t('set.consentTitle')}</h4>
+                <p className="text-xs text-muted" role="status">
+                  {consentAllowed === null
+                    ? t('set.consentAsk')
+                    : consentAllowed
+                      ? t('set.consentAllowed')
+                      : t('set.consentDenied')}
+                </p>
+                <p className="text-xs text-muted">{t('set.consentNote')}</p>
+                <div className="flex justify-end">
+                  {consentAllowed ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onPress={() =>
+                        void clearConsent(getStorage(), consentSource).then(() =>
+                          setConsentAllowed(null)
+                        )
+                      }
+                    >
+                      {t('set.consentRevoke')}
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      onPress={() =>
+                        void recordConsent(getStorage(), consentSource, openConsent.hash, 'allow').then(
+                          () => {
+                            setConsentAllowed(true)
+                            onConsentAllowed?.()
+                          }
+                        )
+                      }
+                    >
+                      {t('set.consentAllow')}
+                    </Button>
+                  )}
+                </div>
               </section>
             ) : null}
 

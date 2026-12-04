@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { login, openExample, seedMockLlm, stats, submitEdit, waitForQuietStats } from './helpers'
+import { dismissConsent, login, openExample, seedMockLlm, stats, submitEdit, waitForQuietStats } from './helpers'
 
 test.describe('turn UX affordances', () => {
   test.use({ viewport: { width: 1280, height: 720 } })
@@ -84,6 +84,7 @@ test.describe('turn UX affordances', () => {
     await page.goto('/')
     await page.getByLabel('domino URL').fill('http://localhost:8790/app.domino')
     await page.getByRole('button', { name: '열기' }).click()
+    await dismissConsent(page)
 
     const alert = page.locator('[role="alert"]')
     await expect(alert).toBeVisible({ timeout: 30_000 })
