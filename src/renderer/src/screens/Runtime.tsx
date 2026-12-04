@@ -97,11 +97,13 @@ import {
   keepCanonicalPage,
   cacheableAnswer,
   dismissesPage,
+  messagesWrite,
   namedDestination,
   navWithPlan,
   nodeContext,
   mergeEmbeddedEdges,
   planPress,
+  writerKey,
   recordPagesFromHistory,
   replayView,
   turnKnownPages,
@@ -133,10 +135,13 @@ import {
 import type { ActionDecl } from '@core/domino/types'
 import {
   loadPageGraph,
+  loadWriterPresses,
   observedDests,
   pageMapLines,
   pruneEdgesForPage,
   savePageGraph,
+  saveWriterPresses,
+  withoutLearned,
   upsertAnswerEdge,
   type GraphEdge
 } from '@core/pageGraph'
@@ -285,6 +290,26 @@ export function Runtime({
   } | null>(null)
   /** Cancels the lane's running turn (superseded, interrupted, unmounted). */
   const turnAbortRef = useRef<AbortController | null>(null)
+  /**
+   * Opener actions (writerKey) seen sending a write — even one that then
+   * failed, was interrupted or retried, and across restarts: such an action
+   * is never learned as a plain link (a retry that only switches would look
+   * pure). Only openers can be learned, so only openers are kept.
+   */
+  const wrotePressesRef = useRef(new Set<string>())
+  /** Remember (and persist) that an opener sent a write; newest last. */
+  const markWriter = useCallback(
+    (press: PressAnswer): void => {
+      if (!press.opener) return
+      const key = writerKey(press)
+      const set = wrotePressesRef.current
+      if (set.has(key) && [...set].pop() === key) return
+      set.delete(key)
+      set.add(key)
+      void saveWriterPresses(storage, domino.id, set)
+    },
+    [domino.id, storage]
+  )
   /** The press the running user turn answers — a second press of it is dropped. */
   const turnActionRef = useRef<InflightAction | null>(null)
   /** A sign-in request is in flight — a second press of the form is the same request. */
@@ -983,6 +1008,8 @@ export function Runtime({
         answers?: PressAnswer
         /** The answering turn wrote data: a data-action edge, never a link. */
         mutated?: boolean
+        /** The answer was a pure switch (see answerEdge): it may be learned. */
+        pureSwitch?: boolean
         /**
          * A later screen of the same turn: overwrite the history moment the
          * turn already pushed (at this index) instead of pushing another one
@@ -999,7 +1026,7 @@ export function Runtime({
       // navigates back to its list must not mark that list.
       const navPage = isNavPage(spec.page)
       if (answers) {
-        const edge = answerEdge(answers, spec.page, opts?.mutated === true)
+        const edge = answerEdge(answers, spec.page, opts?.mutated === true, opts?.pureSwitch === true)
         if (edge) recordGraphEdge(edge)
         // Which record the page's canonical copy now shows (none: a plain page).
         if (recordLanding && !navPage) {
@@ -1642,6 +1669,9 @@ export function Runtime({
       turnDepsRef.current = {}
       /** A write ran this turn: its screen answers THIS press only — never replayed. */
       let mutated = false
+      /** Any call_api ran this turn: its answer is never a pure switch. */
+      let calledApi = false
+      const press = isEdit ? undefined : opts?.answers
       /**
        * One press is one history moment: the history index this turn's first
        * screen landed at (a later screen of the same turn — a second
@@ -1820,6 +1850,11 @@ export function Runtime({
             case 'text':
               setStatus(update.text.trim().slice(-160))
               break
+            case 'api_call':
+              // Marked before the write goes out: a newer turn for the same
+              // press, started while this one waits, must not learn it.
+              if (press) markWriter(press)
+              break
             case 'api_result':
               setStatus(`API ${update.result.status} · ${update.result.path}`)
               // Keep a bounded, newest-first log for the drawer's API section.
@@ -1827,8 +1862,10 @@ export function Runtime({
               // The session expired: the runtime signed out, which already
               // interrupted this turn — the model never answers a dead token.
               if (!update.blocked && reportApiResult(update.result, Boolean(api.token))) break
+              calledApi = true
               if (update.method && update.method !== 'GET' && !update.blocked) {
                 mutated = true
+                if (press) markWriter(press)
                 // The lists this write changed are stale from now on.
                 if (update.result.status > 0 && update.result.status < 400) {
                   invalidateAfterWrite(update.result.path)
@@ -1904,11 +1941,20 @@ export function Runtime({
               // An ordinary action → page answer: cached (and persisted) like
               // a rendered one when the turn ends, so the same press switches
               // instantly next time.
+              // The turn's only answer, a switch with no API call by a press
+              // never seen writing: it may be learned as a link.
+              const pureSwitch =
+                landedAt === undefined &&
+                !mutated &&
+                !calledApi &&
+                !update.calledApi &&
+                !(press && wrotePressesRef.current.has(writerKey(press)))
               if (landedAt === undefined) landedPress = takeAnswers()
               finalizeSpec(next, cacheKey, undefined, {
                 cache: false,
                 answers: landedPress,
                 mutated,
+                pureSwitch,
                 ...(landedAt !== undefined ? { replaceAt: landedAt } : {})
               })
               landedAt = session.index
@@ -1954,6 +2000,9 @@ export function Runtime({
         // tool call must reach the next turn's history. Append-only, so a turn
         // that started meanwhile keeps whatever it pushed in the meantime.
         const mine = fork.slice(snapLen)
+        // A write the model sent, even one this turn never saw land (an
+        // interrupt, a failure): the press is never learned as a link.
+        if (press && messagesWrite(mine)) markWriter(press)
         if (mine.length && historyEpochRef.current === epoch) {
           historyRef.current.push(...mine)
           // Bound what the next turn re-sends: older screens become stubs and
@@ -2000,6 +2049,7 @@ export function Runtime({
       landEdit,
       llmCacheKey,
       logApi,
+      markWriter,
       notePageBuilt,
       prefetchForTurn,
       refreshAfterWrite,
@@ -2506,7 +2556,7 @@ export function Runtime({
     ;(async () => {
       // Every persisted piece loads at once — seven sequential storage reads
       // used to stand between opening a domino and its first screen.
-      const [token, tokenWarn, book, snaps, edges, feeds, screens, vars, lastData] =
+      const [token, tokenWarn, book, snaps, edges, feeds, screens, vars, lastData, writers] =
         await Promise.all([
           getToken(storage, domino.id),
           loadTokenWarn(storage),
@@ -2517,8 +2567,10 @@ export function Runtime({
           // Screens and views built against another definition read as outdated.
           ScreenStore.open(storage, domino.id, { fingerprint, onPersistError }),
           loadSessionVars(storage, domino.id),
-          loadDataSnaps(storage, domino.id, domino.data)
+          loadDataSnaps(storage, domino.id, domino.data),
+          loadWriterPresses(storage, domino.id)
         ])
+      for (const key of writers) wrotePressesRef.current.add(key)
       if (cancelled) return
       sessionTokenRef.current = token
       // `skip_if_logged_in = false`: a stored session still signs in again —
@@ -2549,7 +2601,11 @@ export function Runtime({
       for (const [k, v] of Object.entries(signedOutBoot ? {} : lastData)) {
         if (!(k in snapFirstAtRef.current) && !isErrorSnapshot(v)) snapFirstAtRef.current[k] = -1
       }
-      graphEdgesRef.current = edges
+      // A stored token opened signed out (`skip_if_logged_in = false`): the
+      // links learned in that signed-in session say nothing about this side.
+      const graph = token && !loggedInRef.current ? withoutLearned(edges) : edges
+      if (graph !== edges) void savePageGraph(storage, domino.id, graph)
+      graphEdgesRef.current = graph
       // An export "with the app" seeds this device's action graph — what this
       // device observed itself always wins (mergeEmbeddedEdges).
       // Only an embed stamped with THIS definition is current: one exported
@@ -2558,8 +2614,8 @@ export function Runtime({
       const embedCurrent = Boolean(domino.screens && domino.screens.def === fingerprint)
       const embeddedGraph = (embedCurrent ? (domino.screens?.graph ?? []) : []) as GraphEdge[]
       if (embeddedGraph.length > 0) {
-        const merged = mergeEmbeddedEdges(edges, embeddedGraph)
-        if (merged.length !== edges.length) {
+        const merged = mergeEmbeddedEdges(graph, embeddedGraph)
+        if (merged.length !== graph.length) {
           graphEdgesRef.current = merged
           setGraphTick((t) => t + 1)
           void savePageGraph(storage, domino.id, merged)
@@ -2951,6 +3007,14 @@ export function Runtime({
       navRef.current = []
       knownRef.current = null
       recordPagesRef.current.clear()
+      // A link learned on one side ("already joined") says nothing about the
+      // other side or the next person: learn it again.
+      const unlearned = withoutLearned(graphEdgesRef.current)
+      if (unlearned !== graphEdgesRef.current) {
+        graphEdgesRef.current = unlearned
+        setGraphTick((t) => t + 1)
+        void savePageGraph(storage, domino.id, unlearned)
+      }
       stateRef.current = {}
       pendingStateWrites.current = {}
       selectedRef.current = null
@@ -3035,6 +3099,7 @@ export function Runtime({
       schemaHashes,
       session,
       showSpec,
+      storage,
       syncNav
     ]
   )
@@ -3472,11 +3537,12 @@ export function Runtime({
         plan: plannedPages(domino),
         edges: graphEdgesRef.current,
         recordPages: recordPagesRef.current,
+        writers: wrotePressesRef.current,
         ...(declaredTarget ? { declaredTarget } : {})
       })
       if (plan.switchTo && cs) {
         // Instant: a plain link to a page that is already built.
-        const edge = answerEdge(plan.answer, plan.switchTo, false)
+        const edge = answerEdge(plan.answer, plan.switchTo, false, plan.confirmed)
         if (edge) recordGraphEdge(edge)
         interruptTurn()
         finalizeSpec(withKnownPages({ ...cs, page: plan.switchTo }, known), null)
@@ -3560,14 +3626,21 @@ export function Runtime({
       const recordCtx = openRec
         ? ` The record the user opened (its id is state.selected = "${selectedRef.current ?? ''}") is: ${JSON.stringify(redact(openRec))}. Render this record's real field values — prefill an edit form's inputs from it; never leave it empty.`
         : ''
+      // A built destination is reused, not designed again ("추가" buttons
+      // regenerated their entry form on every press): the turn makes the
+      // press's write, if any, then switches — or re-renders when the page
+      // must show that write's result. (Reuse is never record-dependent, so
+      // it never carries a record context.)
       const prompt =
         (declaredTarget
           ? `The user acted on the current screen (see ACTION above). The app declares that this action opens page "${declaredTarget}" — render that page (use exactly that page id).`
-          : observed
-            ? `The user acted on the current screen (see ACTION above). This action leads to page "${guidedTo}" — render that page${
-                plan.recordDependent ? ' for this press (fresh record/data)' : ''
-              } (use exactly that page id; bind its known endpoints, call_api only for unknown ones or writes).`
-            : `The user acted on the current screen (see ACTION above). Compute and render the next screen.`) + recordCtx
+          : plan.reuse
+            ? `The user acted on the current screen (see ACTION above). This action leads to page "${plan.reuse}", which is already built. If the action changes data, make that call_api write first. Then finish with navigate to "${plan.reuse}" (its bound data refreshes on show) when the stored page is still right for this press — an entry form, or a list whose data is bound. Render it again only when it must show something this press produced (the record just created, a confirmation).`
+            : observed
+              ? `The user acted on the current screen (see ACTION above). This action leads to page "${guidedTo}" — render that page${
+                  plan.recordDependent ? ' for this press (fresh record/data)' : ''
+                } (use exactly that page id; bind its known endpoints, call_api only for unknown ones or writes).`
+              : `The user acted on the current screen (see ACTION above). Compute and render the next screen.`) + recordCtx
       const opts: TurnOptions & { action: InflightAction } = {
         action: { nodeId: e.nodeId, event: e.event, pageId },
         answers: plan.answer,
@@ -4346,7 +4419,7 @@ export function Runtime({
           // same for recipients and tooling whatever UI language made it.
           const out = withScreensSection(
             text,
-            { spec: known, graph: graphEdgesRef.current, def: fingerprint },
+            { spec: known, graph: withoutLearned(graphEdgesRef.current), def: fingerprint },
             [
               `Exported with the built app — ${known.pages.length} page(s) and their action links are embedded below.`,
               'Anyone opening this file can run the app as-is, with no LLM or API key.'
