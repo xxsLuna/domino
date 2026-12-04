@@ -11,6 +11,7 @@ import {
   isLoopbackHost,
   isPrivateHost
 } from './src/core/net/external'
+import { WEB_CSP } from './src/core/security/csp'
 
 /**
  * Plain web build (browser + Capacitor/Android webview).
@@ -370,33 +371,13 @@ function zenCsrfGate(): Plugin {
 
 /**
  * Content-Security-Policy for the built web/Capacitor page (dev keeps its
- * inline react preamble, so this applies at build time only).
- *
- * script-src 'self' is the point: app screens are DATA rendered through a
- * component whitelist, so no domino or feed payload ever earns the right to
- * execute. An injected <script>, inline handler or javascript: URL dies
- * here even if some render path ever lets markup slip through. style-src
- * needs 'unsafe-inline' because React/CSS-variable styling writes style
- * attributes; images/media allow remote because feed thumbnails are remote
- * by design. frame-ancestors 'none': a domino app is never a clickjacking
- * surface. The Electron shell has its own pipeline and no CSP at all today:
- * its renderer loads without a policy header, and giving the desktop window
- * one like this is planned work, not something this plugin does.
+ * inline react preamble, so this applies at build time only). The policy
+ * string itself lives in @core/security/csp — the packaged Electron app
+ * serves the same policy as a header from its main process, and one source
+ * keeps the two from drifting apart.
  */
 function cspPlugin(): Plugin {
-  const csp = [
-    "default-src 'self'",
-    "script-src 'self'",
-    "style-src 'self' 'unsafe-inline'",
-    'img-src \'self\' https: data: blob:',
-    'media-src \'self\' https: blob:',
-    "font-src 'self' data:",
-    "connect-src 'self' https: http://127.0.0.1:* http://localhost:*",
-    "object-src 'none'",
-    "base-uri 'self'",
-    "form-action 'self'",
-    "frame-ancestors 'none'"
-  ].join('; ')
+  const csp = WEB_CSP
   return {
     name: 'domino-csp',
     apply: 'build',

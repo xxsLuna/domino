@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DESKTOP_CSP } from '@core/security/csp'
 
 /**
  * The whole open-file hand-off, driven by hand: main.ts loads against a fake
@@ -47,7 +48,7 @@ afterEach(() => {
 })
 
 /** Load main.ts fresh with this launch argv; resolves once it is set up. */
-async function bootMain(argv: string[]): Promise<FakeModule> {
+async function bootMain(argv: string[], packaged = false): Promise<FakeModule> {
   vi.resetModules()
   const userData = mkdtempSync(join(root, 'ud-'))
   userDataDirs.push(userData)
@@ -58,6 +59,7 @@ async function bootMain(argv: string[]): Promise<FakeModule> {
   // resetModules, while a direct import('./fakeElectron') would fork a copy.
   const fake = (await import('electron')) as unknown as FakeModule
   fake.resetFakeElectron(userData)
+  fake.app.isPackaged = packaged
   await import('./main')
   await vi.waitFor(() => {
     expect(fake.ipcMain.handlers.has('domino:read-file')).toBe(true)
@@ -135,5 +137,27 @@ describe('main open-file hand-off (driven load events)', () => {
     expect(openFileSends(revived.webContents)).toEqual([]) // waits for its first load
     revived.webContents.emit('did-finish-load')
     expect(openFileSends(revived.webContents)).toEqual([{ channel: 'domino:open-file', args: [pathOf('beta')] }])
+  })
+})
+
+describe('packaged CSP header', () => {
+  it('a packaged app registers one header hook whose answer carries the desktop policy', async () => {
+    const fake = await bootMain([], true)
+    expect(fake.webRequestHandlers.length).toBe(1)
+    let answer: { responseHeaders?: Record<string, string[]> } | null = null
+    fake.webRequestHandlers[0](
+      { url: 'file:///app/renderer/index.html', responseHeaders: { 'X-Keep': ['1'] } },
+      (result) => {
+        answer = result
+      }
+    )
+    expect(answer).not.toBeNull()
+    expect(answer!.responseHeaders?.['Content-Security-Policy']).toEqual([DESKTOP_CSP])
+    expect(answer!.responseHeaders?.['X-Keep']).toEqual(['1']) // existing headers survive the append
+  })
+
+  it('the dev shell registers no hook: vite inline preamble and HMR stay unbroken', async () => {
+    const fake = await bootMain([], false)
+    expect(fake.webRequestHandlers.length).toBe(0)
   })
 })
