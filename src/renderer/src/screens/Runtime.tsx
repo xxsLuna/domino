@@ -5006,7 +5006,7 @@ export function Runtime({
         </Button>
         <Dropdown.Popover placement={handlePos.side === 'left' ? 'bottom start' : 'bottom end'}>
           <Dropdown.Menu
-            aria-label="Runtime menu"
+            aria-label={t('rt.menu')}
             onAction={menuAction}
             disabledKeys={[
               ...(canBack ? [] : ['back']),

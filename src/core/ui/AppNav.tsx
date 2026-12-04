@@ -1,5 +1,6 @@
 import { Dropdown, Label } from '@heroui/react'
 import { Icon } from './icons'
+import { translate } from './i18n'
 import { navBadgeText } from './nav'
 import type { NavItem } from '../spec'
 
@@ -24,7 +25,7 @@ const MAX_TABS = 5
 
 export function SideNav({ items, activeId, onSelect }: AppNavProps): React.JSX.Element {
   return (
-    <nav className="side-nav" aria-label="Primary">
+    <nav className="side-nav" aria-label={translate('ui.nav.primary')}>
       {items.map((item) => (
         <NavButton key={item.id} item={item} active={item.id === activeId} onSelect={onSelect} />
       ))}
@@ -39,7 +40,7 @@ export function BottomNav({ items, activeId, onSelect }: AppNavProps): React.JSX
   const moreActive = more.some((i) => i.id === activeId)
 
   return (
-    <nav className="bottom-nav" aria-label="Primary">
+    <nav className="bottom-nav" aria-label={translate('ui.nav.primary')}>
       {tabs.map((item) => (
         <NavButton key={item.id} item={item} active={item.id === activeId} onSelect={onSelect} />
       ))}
@@ -47,11 +48,11 @@ export function BottomNav({ items, activeId, onSelect }: AppNavProps): React.JSX
         <Dropdown>
           <Dropdown.Trigger className="nav-item" aria-current={moreActive ? 'page' : undefined}>
             <Icon name="more" size={20} />
-            <span className="nav-label">More</span>
+            <span className="nav-label">{translate('ui.nav.more')}</span>
           </Dropdown.Trigger>
           <Dropdown.Popover placement="top end">
             <Dropdown.Menu
-              aria-label="More destinations"
+              aria-label={translate('ui.nav.moreAria')}
               onAction={(key) => {
                 const item = more.find((i) => i.id === key)
                 if (item) onSelect(item)

@@ -80,6 +80,36 @@ function hangulLiterals(file: string, source: string): string[] {
   return found
 }
 
+/**
+ * The same bug class in English: a static `aria-label` or `title` string is
+ * chrome text no language switch can ever translate. Only fully-static
+ * attribute values are flagged — expressions (t('…'), item.label) and empty
+ * strings (aria-label="" hides from AT) pass — so the rule needs no allowlist.
+ */
+function literalA11yNames(file: string, source: string): string[] {
+  const display = file.replace(/^\.\//, 'src/renderer/src/').replace(/^\.\.\/\.\.\//, 'src/')
+  const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+  const staticText = (node: ts.Node | undefined): string | undefined => {
+    if (!node) return undefined
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text
+    if (ts.isJsxExpression(node)) return staticText(node.expression)
+    return undefined
+  }
+  const found: string[] = []
+  const visit = (node: ts.Node): void => {
+    if (ts.isJsxAttribute(node) && /^(aria-label|title)$/.test(node.name.getText(sf))) {
+      const text = staticText(node.initializer)
+      if (text !== undefined && text.trim() !== '') {
+        const { line, character } = sf.getLineAndCharacterOfPosition(node.getStart(sf))
+        found.push(`${display}:${line + 1}:${character + 1}: ${JSON.stringify(text)}`)
+      }
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sf)
+  return found
+}
+
 describe('i18n hygiene', () => {
   it('every dictionary carries every key, non-empty', () => {
     const keys = Object.keys(MESSAGES.ko).sort()
@@ -117,6 +147,17 @@ describe('i18n hygiene', () => {
       'Korean UI text belongs in the i18n catalog: add a key to src/renderer/src/i18nMessages.ts under ' +
         'the prefix of its surface (common/welcome/app/up/maker/set/graph/rt/crash/load/ui.…), ' +
         `translate it in ko/en/zh/ja/ru, and render it with t('key').\n${found.join('\n')}`
+    ).toEqual([])
+  })
+
+  it('has no hardcoded aria-label or title strings in scanned UI sources', () => {
+    const scannable = Object.entries(SCANNED).filter(([file]) => !Object.hasOwn(ALLOWLIST, file))
+    const found = scannable.flatMap(([file, source]) => literalA11yNames(file, source))
+    expect(
+      found,
+      'Accessible names are UI text too — a literal here stays English in every language. ' +
+        'Add a key to src/renderer/src/i18nMessages.ts (ko/en/zh/ja/ru) and render it with ' +
+        `t('key') / translate('key').\n${found.join('\n')}`
     ).toEqual([])
   })
 })

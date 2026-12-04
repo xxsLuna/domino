@@ -2277,16 +2277,16 @@ function PagerStrip({
 }) {
   const { bp } = useLayout()
   return (
-    <HPagination size="sm" className="justify-center" aria-label="Pagination">
+    <HPagination size="sm" className="justify-center" aria-label={translate('ui.pager.label')}>
       <HPagination.Content>
         <HPagination.Item>
           <HPagination.Previous
-            aria-label="Previous page"
+            aria-label={translate('ui.pager.prevAria')}
             isDisabled={current === 1}
             onPress={() => go(current - 1)}
           >
             <HPagination.PreviousIcon />
-            {bp === 'sm' ? null : <span>Previous</span>}
+            {bp === 'sm' ? null : <span>{translate('ui.pager.prev')}</span>}
           </HPagination.Previous>
         </HPagination.Item>
         {(bp === 'sm' ? [current] : pageWindow(current, pages)).map((p, i) => (
@@ -2302,11 +2302,11 @@ function PagerStrip({
         ))}
         <HPagination.Item>
           <HPagination.Next
-            aria-label="Next page"
+            aria-label={translate('ui.pager.nextAria')}
             isDisabled={current === pages}
             onPress={() => go(current + 1)}
           >
-            {bp === 'sm' ? null : <span>Next</span>}
+            {bp === 'sm' ? null : <span>{translate('ui.pager.next')}</span>}
             <HPagination.NextIcon />
           </HPagination.Next>
         </HPagination.Item>
