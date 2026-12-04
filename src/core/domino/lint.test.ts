@@ -79,19 +79,38 @@ describe('[api] external = https in lint', () => {
     expect(msgs[0]).toContain('add [api] external = https')
   })
 
-  it('accepts full-URL templates once the file opts in', () => {
+  it('accepts full-URL templates once the file opts in, but says what that means', () => {
     const msgs = lint(
       '[meta]\nname = X\n[api]\nexternal = https\n[data]\nfeed = GET {rssUrl} every 20s\n'
     )
-    expect(msgs).toEqual([])
+    // The opt-in itself earns the one standing warning: any https host.
+    expect(msgs).toEqual([
+      '[api] external = https — this app may send requests to any https host (not a whitelist)'
+    ])
   })
 
   it('checks literal absolute URLs against the guard when external is on', () => {
     const msgs = lint(
       '[meta]\nname = X\n[api]\nexternal = https\n[data]\nx = GET https://169.254.169.254/latest\n'
     )
-    expect(msgs).toHaveLength(1)
-    expect(msgs[0]).toContain('external guard')
+    expect(msgs).toHaveLength(2)
+    expect(msgs.some((m) => m.includes('external guard'))).toBe(true)
+  })
+
+  it('leaves a private base_url + external to the open confirmation (no line here)', () => {
+    const msgs = lint(
+      '[meta]\nname = X\n[api]\nbase_url = http://192.168.1.10:8080\nexternal = https\n'
+    )
+    expect(msgs).toEqual([])
+  })
+
+  it('warns about any-https when the base itself is public', () => {
+    const msgs = lint(
+      '[meta]\nname = X\n[api]\nbase_url = https://api.test\nexternal = https\nallow = /x\n'
+    )
+    expect(msgs).toEqual([
+      '[api] external = https — this app may send requests to any https host (not a whitelist)'
+    ])
   })
 
   it('points at external for a public absolute URL the allow list cannot cover', () => {

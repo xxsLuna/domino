@@ -2,11 +2,14 @@ import { parseDomino } from '@core/domino/parse'
 import { t } from './i18n'
 import type { DominoFile, ParseError } from '@core/domino/types'
 import type { DominoSource } from '@core/session/prefs'
+import { gateOpenConsent, withoutExternal, type OpenGateResult } from '@core/session/openConsent'
 import { clearCachedText, getCachedText, putCachedText } from '@core/session/registry'
 import { httpFetch, readTextCapped } from '@core/net'
 import { assertBackendTarget, remoteTargetError } from '@core/net/external'
 import { fetchGuarded, TargetBlockedError } from '@core/net/targets'
 import { getStorage, isElectron } from './platform'
+
+export { OpenCancelledError } from '@core/session/openConsent'
 
 /**
  * Resolves a DominoSource into raw text, then parses it.
@@ -37,6 +40,19 @@ export interface LoadedDomino {
    * cached copy may already be a newer, revalidated text).
    */
   text?: string
+  /**
+   * Set for foreign opens (URL, `domino://`, deep link): the consent answer
+   * that let this file in. `answer: 'declined'` means the file was opened
+   * with `external` stripped — it runs, just without outbound calls. The
+   * hash is the DECLARED definition's, so a later "allow" can be recorded
+   * even though the flag is no longer on the parsed copy.
+   */
+  openConsent?: LoadedOpenConsent
+}
+
+export interface LoadedOpenConsent extends OpenGateResult {
+  /** The file declared `[api] external`; 'declined' took it away. */
+  externalDeclared: boolean
 }
 
 export class DominoLoadError extends Error {
@@ -139,6 +155,24 @@ function blockedBackend(baseUrl: string | undefined): { url: string; why: string
   return why ? { url: baseUrl, why } : null
 }
 
+/**
+ * The open-consent gate, run over every freshly loaded foreign file (the
+ * one place all open paths meet — remote URL, `domino://` link, inline `?c=`
+ * payload, recent list, Android deep link). Local sources pass through
+ * untouched. A declined file still opens: opened `external` is taken away
+ * (see @core/session/openConsent), so the refusal costs it the network,
+ * never the seat; the runtime banner and Settings carry the way to change
+ * that answer.
+ */
+async function gateLoaded(loaded: LoadedDomino): Promise<LoadedDomino> {
+  const gate = await gateOpenConsent(loaded.domino, loaded.source, getStorage())
+  if (!gate) return loaded
+  const externalDeclared = loaded.domino.api.external === true
+  const openConsent: LoadedOpenConsent = { ...gate, externalDeclared }
+  if (gate.answer === 'allow') return { ...loaded, openConsent }
+  return { ...loaded, domino: withoutExternal(loaded.domino), openConsent }
+}
+
 export async function loadAndParse(source: DominoSource): Promise<LoadedDomino> {
   const storage = getStorage()
 
@@ -151,7 +185,7 @@ export async function loadAndParse(source: DominoSource): Promise<LoadedDomino> 
       const hit = parseLoaded(cached, source)
       if (hit) {
         revalidate(source, cached, storage)
-        return hit
+        return gateLoaded(hit)
       }
       await clearCachedText(storage, source) // corrupt cache: fall through to fetch
     }
@@ -166,7 +200,7 @@ export async function loadAndParse(source: DominoSource): Promise<LoadedDomino> 
       const cached = await getCachedText(storage, source)
       if (cached !== null) {
         const hit = parseLoaded(cached, source)
-        if (hit) return hit
+        if (hit) return gateLoaded(hit)
       }
     }
     throw err
@@ -190,7 +224,7 @@ export async function loadAndParse(source: DominoSource): Promise<LoadedDomino> 
     )
   }
   await putCachedText(storage, source, text)
-  return parsed
+  return gateLoaded(parsed)
 }
 
 /**

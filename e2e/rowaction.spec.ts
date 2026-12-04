@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { seedMockLlm, stats, waitForQuietStats } from './helpers'
+import { dismissConsent, seedMockLlm, stats, waitForQuietStats } from './helpers'
 
 const ROW_APP = 'http://localhost:8790/rowapp.domino'
 
@@ -23,6 +23,7 @@ test.describe('rowAction pages open at runtime', () => {
     await page.goto('/')
     await page.getByLabel('domino URL').fill(ROW_APP)
     await page.getByRole('button', { name: '열기' }).click()
+    await dismissConsent(page)
 
     // Home: the List bound to the memos source, rows tappable because the
     // records carry ids. No auth on this app — it boots straight in.

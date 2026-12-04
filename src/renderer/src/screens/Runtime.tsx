@@ -219,6 +219,8 @@ interface RuntimeProps {
   config: LLMConfig
   onHome: () => void
   onOpenSettings: () => void
+  /** A declined open-confirmation, reversed: remember allow and reopen fully. */
+  onAllowExternal?: () => void
 }
 
 /** How a turn ended: applied to a screen, failed, or taken over by a newer turn. */
@@ -263,7 +265,8 @@ export function Runtime({
   loaded,
   config,
   onHome,
-  onOpenSettings
+  onOpenSettings,
+  onAllowExternal
 }: RuntimeProps): React.JSX.Element {
   const { domino } = loaded
   const storage = getStorage()
@@ -430,6 +433,8 @@ export function Runtime({
   )
   const [warningsSeen, setWarningsSeen] = useState<string | null>(null)
   const [diagOpen, setDiagOpen] = useState(false)
+  /** The "external off, because you declined" notice: dismissible per session. */
+  const [extOffSeen, setExtOffSeen] = useState(false)
 
   const [currentSpec, setCurrentSpec] = useState<UiSpec | null>(null)
   /** Mirror of currentSpec for async turns deciding "is my page on screen". */
@@ -5337,6 +5342,27 @@ export function Runtime({
           onScroll={onBodyScroll}
           data-centered={navItems.length === 0 && !sheetMode ? 'true' : undefined}
         >
+          {/* One floating column: banners stack, never overlap (they used to
+              share absolute top:0 on centered pages, so the later one painted
+              over the earlier one's buttons). */}
+          <div className="runtime-banners">
+          {loaded.openConsent?.answer === 'declined' &&
+          loaded.openConsent.externalDeclared &&
+          !extOffSeen ? (
+            <div className="runtime-banner">
+              <Alert
+                variant="warning"
+                title={t('rt.externalOffTitle')}
+                message={t('rt.externalOffBody')}
+                action={
+                  onAllowExternal
+                    ? { label: t('rt.externalOffAllow'), onPress: () => onAllowExternal() }
+                    : undefined
+                }
+                onClose={() => setExtOffSeen(true)}
+              />
+            </div>
+          ) : null}
           {defChanged ? (
             <div className="runtime-banner">
               <Alert
@@ -5428,6 +5454,7 @@ export function Runtime({
               />
             </div>
           ) : null}
+          </div>
           {navPending ? (
             <PageSkeleton
               page={pendingPage}

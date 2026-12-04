@@ -9,12 +9,14 @@ import {
   pushRecent,
   type DominoSource
 } from '@core/session/prefs'
+import { OpenCancelledError, recordConsent } from '@core/session/openConsent'
 import { Alert } from '@core/ui/components'
 import { Icon } from '@core/ui/icons'
 import type { LLMConfig } from '@core/llm'
 import { DominoLoadError, loadAndParse, type LoadedDomino } from './loadDomino'
 import { useBackHandler } from './backStack'
 import { getStorage, isNativeMobile, syncSystemBars } from './platform'
+import { OpenConsentGate } from './openConsentUi'
 import { useFileDrop } from './useFileDrop'
 import { useSystemTheme } from './useSystemTheme'
 import { t, useI18n } from './i18n'
@@ -83,12 +85,27 @@ export function App(): React.JSX.Element {
         await pushRecent(storage, { source, name: result.name })
         show(result)
       } catch (err) {
+        // A consent Cancel is an answer, not a failure: stay exactly where
+        // the user was (the declined file still opens on the next open,
+        // with external off — see the gate in loadDomino).
+        if (err instanceof OpenCancelledError) return
         setLoaded(null)
         setLoadError(err instanceof DominoLoadError ? err.message : (err as Error).message)
       }
     },
     [show, storage]
   )
+
+  /** "Allow" from the runtime banner / Settings: remember it, reopen with it. */
+  const allowOpenConsent = useCallback(() => {
+    const consent = loaded?.openConsent
+    const source = loaded?.source
+    if (!consent || !source) return
+    void (async () => {
+      await recordConsent(storage, source, consent.hash, 'allow')
+      await openSource(source)
+    })()
+  }, [loaded, openSource, storage])
 
   // Drag a .domino file anywhere onto the window to open it.
   const dragging = useFileDrop((file) => {
@@ -163,6 +180,7 @@ export function App(): React.JSX.Element {
           config={dominoLlm ?? config}
           onHome={() => setLoaded(null)}
           onOpenSettings={() => setSettingsOpen(true)}
+          onAllowExternal={allowOpenConsent}
         />
       ) : makerOpen ? (
         <Maker
@@ -195,11 +213,18 @@ export function App(): React.JSX.Element {
         <Settings
           config={config}
           dominoId={loaded?.domino.id ?? null}
+          openConsent={loaded?.openConsent ?? null}
+          consentSource={loaded?.source ?? null}
           onSaved={(next) => setConfig(next)}
           onDominoChanged={refreshDominoLlm}
+          onConsentAllowed={allowOpenConsent}
           onClose={() => setSettingsOpen(false)}
         />
       ) : null}
+
+      {/* The open-confirmation modal: one dialog serving every open path —
+          remote URL, domino:// link, inline payload, recents, deep link. */}
+      <OpenConsentGate />
     </div>
   )
 }
