@@ -6,6 +6,10 @@
  *   GET  /leads              → lead list
  *   POST /v1/chat/completions→ OpenAI-style SSE that emits render_ui /
  *                              call_api tool calls based on the conversation
+ *   POST /mock-fail          → the next N chat calls answer with an HTTP status
+ *   POST /mock-hang          → the next N chat calls stall after the first SSE
+ *                              chunk (scope=pregen: background builds only)
+ *   POST /mock-reset         → clear both injections
  *   GET  /app.domino         → the ExampleCRM definition wired to this server
  *   GET  /perf.domino        → PerfGrid: the 200-row field-performance fixture
  *   GET  /perf-rows          → 200 table rows (the fixture's [data] source)
@@ -16,10 +20,36 @@ import { createServer } from 'node:http'
 
 const PORT = Number(process.env.PORT ?? 8787)
 const CHUNK_MS = Number(process.env.CHUNK_MS ?? 12)
-const stats = { llm: 0, login: 0, leads: 0, edits: 0 }
+const stats = { llm: 0, login: 0, leads: 0, edits: 0, fails: 0, hangs: 0 }
 
 /** Serves of /changed.domino — the first fetch has no external, later ones do. */
 let changedServes = 0
+
+/* ----------------------- fault injection (QA harness) ----------------------
+ * POST /mock-fail { status, calls, scope }  the next `calls` chat requests answer
+ *   with that HTTP status (default 400 — non-retryable, so one press = one
+ *   model call and call-counting stays exact; 503 exercises the engine's own
+ *   transient retry; scope 'pregen'/'live' hit only background builds / only
+ *   user-facing turns). POST /mock-hang { calls, scope } streams SSE headers +
+ *   one delta then goes silent (the client's own idle/hard timeout decides
+ *   when it lets go); scope 'pregen' hangs only background-build prompts.
+ * POST /mock-reset clears both. GET /stats reports fails/hangs too.
+ */
+let failMode = null // { status, remaining }
+let hangMode = null // { remaining, scope }
+
+/** Background-build prompts: a page build or a read-only predicted click. */
+/**
+ * Pregen prompts carry their own markers ("Use exactly the page id", the
+ * read-only line). The live history must never echo them — the engine appends
+ * a marker-less "current state" message to every turn, so matching must scan
+ * the messages, not just the last one. (Live press instructions say
+ * "use exactly that page id" in lowercase, which cannot collide.)
+ */
+const isPregenPrompt = (text) =>
+  /Use exactly the page id|read-only calls only/.test(text)
+const isPregenCall = (messages) =>
+  (messages ?? []).some((m) => m.role === 'user' && isPregenPrompt(String(m.content ?? '')))
 
 const LEADS = [
   { id: 'lead-1', name: 'Ana Ruiz', title: 'Head of Ops', company: 'Northwind', stage: 'Qualified', owner: 'Luna Kim', value: '$12,400', email: 'ana@northwind.test', score: 82 },
@@ -833,6 +863,41 @@ async function streamChat(res, body) {
   stats.llm++
   const dbg = (body.messages ?? []).map((m) => `${m.role}: ${String(m.content ?? '').slice(0, 160)}`)
   console.log(`\n[mock] llm call #${stats.llm}\n${dbg.join('\n')}`)
+  if (failMode && failMode.remaining > 0) {
+    const pregen = isPregenCall(body.messages)
+    if (failMode.scope === 'pregen' && pregen) {
+      failMode.remaining--
+      stats.fails++
+      return json(res, failMode.status, { error: { message: `mock injected failure #${stats.fails}` } })
+    }
+    if (failMode.scope === 'live' && !pregen) {
+      failMode.remaining--
+      stats.fails++
+      return json(res, failMode.status, { error: { message: `mock injected failure #${stats.fails}` } })
+    }
+    if (failMode.scope === 'all') {
+      failMode.remaining--
+      stats.fails++
+      return json(res, failMode.status, { error: { message: `mock injected failure #${stats.fails}` } })
+    }
+  }
+  const pregen = isPregenCall(body.messages)
+  if (hangMode && hangMode.remaining > 0 && (hangMode.scope === 'all' || (hangMode.scope === 'pregen' && pregen))) {
+    hangMode.remaining--
+    stats.hangs++
+    res.writeHead(200, {
+      'content-type': 'text/event-stream',
+      'cache-control': 'no-cache',
+      ...cors
+    })
+    res.write(`data: ${JSON.stringify({ id: 'mock', choices: [{ index: 0, delta: { role: 'assistant', content: '' } }] })}\n\n`)
+    // Silent from here: the client's idle window decides. Nothing to clean up
+    // when it goes — a 90s timer releases the socket if the client never does.
+    const timer = setTimeout(() => res.end(), 90_000)
+    timer.unref?.()
+    res.on('close', () => clearTimeout(timer))
+    return
+  }
   res.writeHead(200, {
     'content-type': 'text/event-stream',
     'cache-control': 'no-cache',
@@ -1084,6 +1149,48 @@ const server = createServer(async (req, res) => {
     } catch (err) {
       return json(res, 400, { error: String(err) })
     }
+  }
+
+  /* --------------------------- fault-injection API -------------------------- */
+
+  if (url.pathname === '/mock-fail' && req.method === 'POST') {
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    try {
+      const body = JSON.parse(raw || '{}')
+      const calls = Number(body.calls ?? 1)
+      failMode = {
+        status: Number(body.status ?? 400),
+        remaining: Number.isFinite(calls) && calls > 0 ? calls : Infinity,
+        scope: body.scope === 'pregen' || body.scope === 'live' ? body.scope : 'all'
+      }
+      return json(res, 200, { ok: true })
+    } catch (err) {
+      return json(res, 400, { error: String(err) })
+    }
+  }
+
+  if (url.pathname === '/mock-hang' && req.method === 'POST') {
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    try {
+      const body = JSON.parse(raw || '{}')
+      const calls = Number(body.calls ?? 1)
+      const scope = body.scope === 'pregen' ? 'pregen' : 'all'
+      hangMode = {
+        scope,
+        remaining: Number.isFinite(calls) && calls > 0 ? calls : Infinity
+      }
+      return json(res, 200, { ok: true })
+    } catch (err) {
+      return json(res, 400, { error: String(err) })
+    }
+  }
+
+  if (url.pathname === '/mock-reset' && req.method === 'POST') {
+    failMode = null
+    hangMode = null
+    return json(res, 200, { ok: true })
   }
 
   json(res, 404, { error: 'not found' })

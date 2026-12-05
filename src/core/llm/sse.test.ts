@@ -89,6 +89,26 @@ describe('openStream', () => {
     expect(err.message).toMatch(/^LLM request failed: 429/)
   })
 
+  it('carries a caller-shortened idle window to the body reader (background builds)', async () => {
+    setHttpFetch(async () => stalled('data: a\n'))
+    const { res, guard } = await openStream('https://llm.test/x', INIT, { idleMs: 40 })
+    expect(guard.idleMs).toBe(40)
+    await expect(
+      drain(sseData(res, { idleMs: guard.idleMs, signal: guard.signal }))
+    ).rejects.toBeInstanceOf(LLMStallError)
+    guard.release()
+  })
+
+  it('a shortened hard cap aborts a request that never answers', async () => {
+    setHttpFetch(() => new Promise<Response>(() => {}))
+    const err = (await openStream('https://llm.test/x', INIT, {
+      timeoutMs: 50,
+      idleMs: 60_000
+    }).catch((e: unknown) => e)) as LLMRequestError
+    expect(err).toBeInstanceOf(LLMRequestError)
+    expect(err.message).toMatch(/timed out after/)
+  })
+
   it('fails when no response headers arrive within the idle window', async () => {
     setHttpFetch(() => new Promise<Response>(() => {}))
     await expect(openStream('https://llm.test/x', INIT, { idleMs: 20 })).rejects.toBeInstanceOf(

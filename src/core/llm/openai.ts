@@ -198,7 +198,7 @@ export function createOpenAIAdapter(config: LLMConfig): LLMAdapter {
         },
         body: JSON.stringify(body)
       },
-      { signal: req.signal }
+      { signal: req.signal, idleMs: req.idleTimeoutMs }
     )
 
     const calls = new ToolCallTracker()

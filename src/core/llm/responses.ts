@@ -133,7 +133,7 @@ export function createResponsesAdapter(config: LLMConfig): LLMAdapter {
         },
         body: JSON.stringify(body)
       },
-      { signal: req.signal }
+      { signal: req.signal, idleMs: req.idleTimeoutMs }
     )
 
     // item.id (streaming id) → call_id (stable id used in results)

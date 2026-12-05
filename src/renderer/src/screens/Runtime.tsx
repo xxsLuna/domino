@@ -47,7 +47,9 @@ import {
   pregenClickTargets,
   pregenPagePrompt,
   pregenTargets,
-  PREGEN_CONCURRENCY
+  PREGEN_CONCURRENCY,
+  PREGEN_IDLE_TIMEOUT_MS,
+  PREGEN_TIMEOUT_MS
 } from '@core/agent/pregen'
 import { compactHistory } from '@core/agent/history'
 import { nextSpecChars, renderProgress } from '@core/agent/progress'
@@ -122,6 +124,8 @@ import {
   type BuildResult,
   type PregenBuild
 } from '@core/runtime/pregenBuilds'
+import { turnMetrics } from '@core/runtime/metrics'
+import { runPressWithRetry } from '@core/runtime/pressRetry'
 import {
   actionCacheKey,
   clickPregenPrompt,
@@ -145,6 +149,7 @@ import {
 } from '@core/pageGraph'
 import { createAdapter, needsApiKey, type ChatMessage, type LLMConfig } from '@core/llm'
 import { effectiveReasoning, nextReasoningLevel } from '@core/llm/reasoning'
+import { sleep } from '@core/llm/retry'
 import { httpFetch, readTextCapped } from '@core/net'
 import { assertBackendTarget } from '@core/net/external'
 import { fetchGuarded, TargetBlockedError } from '@core/net/targets'
@@ -266,6 +271,14 @@ const MAX_FEED_ITEMS = 200
 /** Predicted button destinations built per pregen batch, and per session. */
 const MAX_CLICK_PREGEN_BATCH = 2
 const MAX_CLICK_PREGEN_SESSION = 6
+
+/**
+ * Backoff before a failed press's one automatic re-run. Short on purpose:
+ * the engine already backed off through its transient retry, so this only
+ * has to clear a momentary blip — anything longer and the press would feel
+ * broken rather than briefly unlucky.
+ */
+const PRESS_RETRY_DELAY_MS = 1_000
 
 export function Runtime({
   loaded,
@@ -861,28 +874,37 @@ export function Runtime({
   /**
    * A failed turn keeps the app usable: show the error, and when we have a
    * cached screen for the very same action, keep it on stage ("stale but
-   * there") instead of leaving an empty page behind the banner.
+   * there") instead of leaving an empty page behind the banner. `note` is an
+   * extra sentence for the banner — the press-retry path uses it to tell the
+   * user the automatic second attempt has failed too.
    */
   const failTurn = useCallback(
-    (message: string, cacheKey: string | null, status?: number): void => {
+    (
+      message: string,
+      cacheKey: string | null,
+      status?: number,
+      note?: string,
+      /** Press-retry: the first attempt's failure is provisional — the state
+       *  is restored but no banner is shown, because the automatic retry is
+       *  about to answer; only a spent budget gets a banner. */
+      hideBanner?: boolean
+    ): void => {
       // ErrorCard is for USERS: transport strings ("LLM request failed:
       // 401 Unauthorized — <provider paragraph>", fetch TypeErrors) become
       // one local sentence. Provider prose stays reachable as the small
       // detail row, and the raw text still reaches the console.
       const shown = humanLlmError(message, t, status)
       if (shown.message !== message) console.error('[domino] turn failed:', message)
+      const shownMessage = note ? `${shown.message} ${note}` : shown.message
       const fallback = cacheKey ? screensRef.current?.get(cacheKey, schemaHashes()) : null
       if (fallback) {
         showSpec(withTargetPage(fallback.spec, knownRef.current))
-        setError({
-          message: `${shown.message} ${t('rt.staleFallback')}`,
-          detail: shown.detail
-        })
+        if (!hideBanner) setError({ message: `${shownMessage} ${t('rt.staleFallback')}`, detail: shown.detail })
       } else {
         // The optimistic tab highlight pointed at the target that never
         // came: put it back on the page that is actually shown.
         if (currentSpecRef.current) applyNav(currentSpecRef.current)
-        setError(shown)
+        if (!hideBanner) setError({ message: shownMessage, detail: shown.detail })
       }
     },
     [applyNav, schemaHashes, showSpec]
@@ -1634,7 +1656,15 @@ export function Runtime({
   )
 
   const runTurn = useCallback(
-    async (prompt: string, cacheKey: string | null, opts?: TurnOptions): Promise<TurnOutcome> => {
+    async (
+      prompt: string,
+      cacheKey: string | null,
+      opts?: TurnOptions,
+      /** Appended to the failure banner — the press-retry pass marks its second attempt. */
+      failNote?: string,
+      /** Do not paint a banner on this attempt's failure (the automatic retry is next). */
+      hideBanner?: boolean
+    ): Promise<TurnOutcome> => {
       // No key configured = a guaranteed 401 at the provider's doorstep.
       // A first-time user's very first action used to fire exactly that and
       // show the provider's English refusal as the app's only feedback.
@@ -1643,6 +1673,7 @@ export function Runtime({
         return 'failed'
       }
       const isEdit = Boolean(cacheKey?.startsWith('edit::'))
+      if (!isEdit) turnMetrics.record('userTurns')
       const editPageId = isEdit && cacheKey ? cacheKey.slice('edit::'.length).split('::')[0] : null
       /** The screen as it stood when the edit was asked for: the records it
        *  was drawing are what the edit must never take away. */
@@ -1806,7 +1837,7 @@ export function Runtime({
                   // finished draft of the edit must contain the edited page.
                   if (landedAt === undefined && !update.spec.pages.some((p) => p.id === editPageId)) {
                     completed = false
-                    failTurn(t('rt.editKeptScreen'), cacheKey)
+                    failTurn(t('rt.editKeptScreen'), cacheKey, undefined, failNote, hideBanner)
                     abort.abort()
                     return 'failed'
                   }
@@ -1821,7 +1852,7 @@ export function Runtime({
                   ]
                   if (lost.length) {
                     completed = false
-                    failTurn(t('rt.editKeptData', { keys: lost.join(', ') }), cacheKey)
+                    failTurn(t('rt.editKeptData', { keys: lost.join(', ') }), cacheKey, undefined, failNote, hideBanner)
                     abort.abort()
                     return 'failed'
                   }
@@ -1928,7 +1959,7 @@ export function Runtime({
                   finishGauge()
                   setStatus('')
                 } else {
-                  failTurn(t('rt.navNoHistory', { n: histTarget[1] }), cacheKey)
+                  failTurn(t('rt.navNoHistory', { n: histTarget[1] }), cacheKey, undefined, failNote, hideBanner)
                 }
                 break
               }
@@ -1936,7 +1967,7 @@ export function Runtime({
               const shownNow = currentSpecRef.current
               const page = known ? resolvePageId(navRef.current, known.pages, update.page) : null
               if (!page || !shownNow) {
-                failTurn(t('rt.navUnknownPage', { page: update.page }), cacheKey)
+                failTurn(t('rt.navUnknownPage', { page: update.page }), cacheKey, undefined, failNote, hideBanner)
                 break
               }
               completed = true
@@ -1978,7 +2009,7 @@ export function Runtime({
               break
             }
             case 'error':
-              failTurn(update.message, cacheKey)
+              failTurn(update.message, cacheKey, undefined, failNote, hideBanner)
               break
             case 'done':
               break
@@ -2006,7 +2037,9 @@ export function Runtime({
           failTurn(
             (err as Error).message,
             cacheKey,
-            (err as { status?: number }).status
+            (err as { status?: number }).status,
+            failNote,
+            hideBanner
           )
         }
       } finally {
@@ -2077,6 +2110,51 @@ export function Runtime({
     ]
   )
 
+  /**
+   * A pressed button always gets its answer: run the press's turn, and when
+   * that turn fails (the engine's own transient retry is spent by then),
+   * re-run the very same press ONCE after a short backoff. The first
+   * attempt's failure stays invisible — the retry makes it a hiccup, not a
+   * banner; only a spent budget paints one, carrying the full story plus a
+   * Retry control that re-presses. The budget never exceeds engine retry +
+   * this one retry.
+   * Without a key nothing can answer a press, so no retry and no hiding — the
+   * banner already points at Settings. A press the user navigated away from
+   * is never resurrected (the lane guard).
+   */
+  const runPress = useCallback(
+    async (prompt: string, cacheKey: string | null, opts?: TurnOptions): Promise<TurnOutcome> => {
+      let seqAtFailure = -1
+      const canRetry = !needsApiKey(config)
+      const outcome = await runPressWithRetry({
+        attempt: async (isRetry) => {
+          const r = await runTurn(
+            prompt,
+            cacheKey,
+            opts,
+            isRetry ? t('rt.retryExhausted') : undefined,
+            // First attempt: the retry behind it may still answer, so no
+            // banner. Second attempt: the budget is spent, paint the failure.
+            isRetry ? false : canRetry
+          )
+          seqAtFailure = turnSeq.current
+          return r
+        },
+        delayMs: PRESS_RETRY_DELAY_MS,
+        wait: (ms) => sleep(ms),
+        onRetry: () => {
+          turnMetrics.record('pressRetries')
+          setStatus(t('rt.retryingPress'))
+        },
+        laneTaken: () => turnSeq.current !== seqAtFailure,
+        allowRetry: canRetry
+      })
+      if (outcome === 'applied') turnMetrics.record('pressAnsweredLive')
+      return outcome
+    },
+    [config, runTurn]
+  )
+
   /* ------------------------- background pre-generation ------------------------- */
 
   /**
@@ -2084,6 +2162,15 @@ export function Runtime({
    * user's conversation. Read-only: a build that tries to write is dropped
    * (the engine refuses the call; the result is never kept). Its tokens
    * count toward the session total, not the per-turn chip.
+   *
+   * The build runs on its own abort controller — a user turn neither aborts
+   * it nor is aborted by it; a tap may ADOPT it, and losing that adoption
+   * only releases the build back to the background. Two deadlines keep a
+   * stuck build from holding an adopting press hostage: a tight idle window
+   * on its stream (PREGEN_IDLE_TIMEOUT_MS) and a hard per-build ceiling
+   * (PREGEN_TIMEOUT_MS). Every outcome is counted for the QA probe; a
+   * failure here is invisible to the user — the press behind it just goes
+   * live.
    */
   const streamScratch = useCallback(
     async (
@@ -2094,95 +2181,129 @@ export function Runtime({
       const deps: ScreenDeps = {}
       const fail: BuildResult = { spec: null, deps }
       const signal = build.controller.signal
-      // Builds bind what the [data] sources hold: give missing ones a moment.
-      await prefetchForTurn()
-      if (signal.aborted) return fail
-      const knownSchemas = bookFields(schemaBookRef.current)
-      const prompts = buildSystemPrompts(domino, {
-        loggedIn: loggedInRef.current,
-        knownSchemas,
-        dataSnapshots: dataSnapRef.current,
-        pageMap: appMapLines(),
-        feeds: feedsRef.current
-      })
-      const scratch: ChatMessage[] = [{ role: 'user', content }]
-      let usageSeen = 0
-      const api = apiRuntime()
-      try {
-        for await (const update of runAgentTurn({
-          adapter: createAdapter(config),
-          system: prompts.stable,
-          systemDynamic: prompts.dynamic,
-          history: scratch, // the engine appends to history: sharing would corrupt it
-          api,
-          knownSchemas,
-          signal,
-          cacheKey: llmCacheKey,
-          readOnlyApi: true,
-          // Background screens must bind real fields too — nobody re-asks.
-          dataSnapshots: () => dataSnapRef.current,
-          // A predicted press may answer "that page exists": switch, no build.
-          ...(build.kind === 'click'
-            ? {
-                knownPages: turnKnownPages(
-                  knownRef.current,
-                  navRef.current,
-                  recordPagesRef.current,
-                  false
-                )
-              }
-            : {})
-        })) {
-          if (signal.aborted) return fail
-          switch (update.type) {
-            case 'spec':
-              if (update.final) return { spec: update.spec, deps }
-              preview(update.spec)
-              break
-            case 'api_result':
-              // A build that tried to write is no answer to keep or replay.
-              if (update.blocked) {
-                build.controller.abort()
-                return fail
-              }
-              // An expired session ends every build (the sign-out cancels
-              // them); a build's other failures never move the user.
-              if (reportApiResult(update.result, Boolean(api.token), false)) return fail
-              if (update.schema) {
-                schemaBookRef.current = rememberSchema(
-                  schemaBookRef.current,
-                  update.endpoint,
-                  update.schema
-                )
-                deps[update.endpoint] = hashSchema(update.schema)
-                scheduleSchemaSave()
-              }
-              // Results seed the {"$data": "api:…"} snapshots the built page
-              // binds, so it shows real values the moment it is opened.
-              rememberApiSnapshot(update.endpoint, update.result)
-              break
-            case 'usage': {
-              const step = usageStep(usageSeen, update.usage)
-              usageSeen = step.total
-              if (step.add > 0) setUsageTotal((prev) => prev + step.add)
-              break
-            }
-            case 'navigated': {
-              const known = knownRef.current
-              const page = known ? resolvePageId(navRef.current, known.pages, update.page) : null
-              return {
-                spec: build.kind === 'click' && known && page ? { ...known, page } : null,
-                deps
-              }
-            }
-            case 'error':
-              return fail
-          }
+      let counted = false
+      let timedOut = false
+      const count = (result: BuildResult): BuildResult => {
+        if (!counted) {
+          counted = true
+          turnMetrics.record(
+            result.spec
+              ? 'pregenSucceeded'
+              : !timedOut && signal.aborted
+                ? 'pregenCancelled'
+                : 'pregenFailed'
+          )
         }
-      } catch {
-        return fail // a failed background build just becomes a live-generating tap
+        return result
       }
-      return fail
+      // The build's own run: a provider failure, a stall or a refusal is
+      // simply a failed guess — it never reaches the user.
+      const running = (async (): Promise<BuildResult> => {
+        // Builds bind what the [data] sources hold: give missing ones a moment.
+        await prefetchForTurn()
+        if (signal.aborted) return fail
+        const knownSchemas = bookFields(schemaBookRef.current)
+        const prompts = buildSystemPrompts(domino, {
+          loggedIn: loggedInRef.current,
+          knownSchemas,
+          dataSnapshots: dataSnapRef.current,
+          pageMap: appMapLines(),
+          feeds: feedsRef.current
+        })
+        const scratch: ChatMessage[] = [{ role: 'user', content }]
+        let usageSeen = 0
+        const api = apiRuntime()
+        try {
+          for await (const update of runAgentTurn({
+            adapter: createAdapter(config),
+            system: prompts.stable,
+            systemDynamic: prompts.dynamic,
+            history: scratch, // the engine appends to history: sharing would corrupt it
+            api,
+            knownSchemas,
+            signal,
+            cacheKey: llmCacheKey,
+            readOnlyApi: true,
+            // Nobody waits on a background stream the way they wait on a
+            // visible turn: a quiet one is hung, and its adopting press is
+            // already waiting on this build's clock.
+            streamIdleTimeoutMs: PREGEN_IDLE_TIMEOUT_MS,
+            // Background screens must bind real fields too — nobody re-asks.
+            dataSnapshots: () => dataSnapRef.current,
+            // A predicted press may answer "that page exists": switch, no build.
+            ...(build.kind === 'click'
+              ? {
+                  knownPages: turnKnownPages(
+                    knownRef.current,
+                    navRef.current,
+                    recordPagesRef.current,
+                    false
+                  )
+                }
+              : {})
+          })) {
+            if (signal.aborted) return fail
+            switch (update.type) {
+              case 'spec':
+                if (update.final) return { spec: update.spec, deps }
+                preview(update.spec)
+                break
+              case 'api_result':
+                // A build that tried to write is no answer to keep or replay.
+                if (update.blocked) {
+                  build.controller.abort()
+                  return fail
+                }
+                // An expired session ends every build (the sign-out cancels
+                // them); a build's other failures never move the user.
+                if (reportApiResult(update.result, Boolean(api.token), false)) return fail
+                if (update.schema) {
+                  schemaBookRef.current = rememberSchema(
+                    schemaBookRef.current,
+                    update.endpoint,
+                    update.schema
+                  )
+                  deps[update.endpoint] = hashSchema(update.schema)
+                  scheduleSchemaSave()
+                }
+                // Results seed the {"$data": "api:…"} snapshots the built page
+                // binds, so it shows real values the moment it is opened.
+                rememberApiSnapshot(update.endpoint, update.result)
+                break
+              case 'usage': {
+                const step = usageStep(usageSeen, update.usage)
+                usageSeen = step.total
+                if (step.add > 0) setUsageTotal((prev) => prev + step.add)
+                break
+              }
+              case 'navigated': {
+                const known = knownRef.current
+                const page = known ? resolvePageId(navRef.current, known.pages, update.page) : null
+                return {
+                  spec: build.kind === 'click' && known && page ? { ...known, page } : null,
+                  deps
+                }
+              }
+              case 'error':
+                return fail
+            }
+          }
+        } catch {
+          return fail // a failed background build just becomes a live-generating tap
+        }
+        return fail
+      })().then(count, () => count(fail))
+      // Hard ceiling for the whole build — an adopting press falls back to a
+      // live turn the moment it fires; the losing run settles quietly.
+      const deadline = new Promise<BuildResult>((resolve) => {
+        const timer = window.setTimeout(() => {
+          timedOut = true
+          build.controller.abort()
+          resolve(count(fail))
+        }, PREGEN_TIMEOUT_MS)
+        void running.finally(() => window.clearTimeout(timer))
+      })
+      return Promise.race([running, deadline])
     },
     [
       apiRuntime,
@@ -2462,8 +2583,10 @@ export function Runtime({
           // is canonical — a live render beats a background guess.
           if (resolvePageId(known.nav, known.pages, pageId) !== null) return
           pregenTriedRef.current.add(pageId)
+          const bKey = pageBuildKey(pageId)
+          if (!builds.has(bKey)) turnMetrics.record('pregenStarted')
           const build = builds.start(
-            pageBuildKey(pageId),
+            bKey,
             'page',
             pageId,
             (b, preview) => streamScratch(pregenPagePrompt(domino, pageId), b, preview),
@@ -2525,8 +2648,10 @@ export function Runtime({
               return
             }
             const base = knownRef.current ?? known
+            const bKey = clickBuildKey(key)
+            if (!builds.has(bKey)) turnMetrics.record('pregenStarted')
             const build = builds.start(
-              clickBuildKey(key),
+              bKey,
               'click',
               c.pageId,
               (b, preview) => streamScratch(clickPregenPrompt(base, c), b, preview),
@@ -3461,7 +3586,10 @@ export function Runtime({
    * lane takes it over instead of cancelling it and generating the same
    * screen from scratch. Its previews stream on screen and its result is
    * this press's answer. A later tap or interrupt supersedes the adoption
-   * like any turn — the build then finishes in the background as before.
+   * like any turn — the build then finishes in the background as before
+   * (a user turn releases an adoption, it never aborts the build). If the
+   * adopted build fails, the press is answered live through runPress: the
+   * background failure itself never surfaces as a user error.
    */
   const adoptBuild = useCallback(
     (
@@ -3504,10 +3632,13 @@ export function Runtime({
           if (turnSeq.current !== myTurn) return false
           const screen = result.spec ? adoptedScreen(build, result.spec) : null
           if (!screen) {
-            // The build failed: the press still gets its answer, live.
-            void runTurn(prompt, cacheKey, opts)
+            // The build failed: the press still gets its answer, live — with
+            // its one automatic retry behind it, like any other press. A
+            // background failure never reaches the user as an error.
+            void runPress(prompt, cacheKey, opts)
             return true
           }
+          turnMetrics.record('pressAnsweredAdoption')
           finishGauge()
           // Shown as this press's answer, but never cached for it and never
           // linked: the build ran read-only, so a press that writes on its
@@ -3526,11 +3657,11 @@ export function Runtime({
           return true
         }
       }
-      builds.adopt(build.key, adoption)
+      if (builds.adopt(build.key, adoption)) turnMetrics.record('pressAdoptions')
       lane.signal.addEventListener('abort', () => builds.release(build, adoption), { once: true })
       return true
     },
-    [adoptedScreen, clearEditHighlight, finalizeSpec, finishGauge, runTurn, startGauge]
+    [adoptedScreen, clearEditHighlight, finalizeSpec, finishGauge, runPress, startGauge]
   )
 
   /**
@@ -3560,6 +3691,7 @@ export function Runtime({
       })
       if (plan.switchTo && cs) {
         // Instant: a plain link to a page that is already built.
+        turnMetrics.record('pressAnsweredCache')
         const edge = answerEdge(plan.answer, plan.switchTo, false, plan.confirmed)
         if (edge) recordGraphEdge(edge)
         interruptTurn()
@@ -3590,6 +3722,7 @@ export function Runtime({
       if (plan.replayable) {
         const cached = session.cacheGet(cacheKey)
         if (cached) {
+          turnMetrics.record('pressAnsweredCache')
           interruptTurn()
           finalizeSpec(replayView(cached, knownRef.current, plainReplay), cacheKey, undefined, {
             answers: plan.answer
@@ -3600,6 +3733,7 @@ export function Runtime({
         // still answers with the shape the screen was built on.
         const stored = screensRef.current?.get(cacheKey, schemaHashes())
         if (stored) {
+          turnMetrics.record('pressAnsweredCache')
           interruptTurn()
           session.cacheSet(cacheKey, stored.spec)
           finalizeSpec(
@@ -3690,7 +3824,9 @@ export function Runtime({
         setPendingNav(dest)
         if (dest.navId) setActiveNav(dest.navId)
       }
-      void runTurn(prompt, cacheKey, opts)
+      // The press's live answer, with its one automatic retry behind it: a
+      // provider that merely blinked never leaves the user on the old screen.
+      void runPress(prompt, cacheKey, opts)
     },
     [
       adoptBuild,
@@ -3699,7 +3835,7 @@ export function Runtime({
       findBuildFor,
       interruptTurn,
       recordGraphEdge,
-      runTurn,
+      runPress,
       schemaHashes,
       session
     ]
@@ -5530,13 +5666,15 @@ export function Runtime({
                   needsKey
                     ? { label: t('rt.settingsKey'), onPress: onOpenSettings }
                     : // Retry re-runs the failed request from the page it was
-                      // asked on — from any other page it would answer the wrong screen.
+                      // asked on — from any other page it would answer the wrong
+                      // screen. A click is a fresh press: it carries its own
+                      // single automatic retry.
                       lastTurnRef.current && lastTurnRef.current.page === (currentSpec?.page ?? null)
                     ? {
                         label: t('rt.retry'),
                         onPress: () => {
                           const last = lastTurnRef.current
-                          if (last) void runTurn(last.prompt, last.cacheKey, last.opts)
+                          if (last) void runPress(last.prompt, last.cacheKey, last.opts)
                         }
                       }
                     : undefined

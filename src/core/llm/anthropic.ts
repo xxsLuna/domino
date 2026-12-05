@@ -377,7 +377,7 @@ export function createAnthropicAdapter(config: LLMConfig): LLMAdapter {
         },
         body: JSON.stringify(body)
       },
-      { signal: req.signal }
+      { signal: req.signal, idleMs: req.idleTimeoutMs }
     )
 
     const open = new Map<number, OpenBlock>()

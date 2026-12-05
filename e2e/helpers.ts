@@ -1,13 +1,27 @@
 import { expect, type APIRequestContext, type Page } from '@playwright/test'
 
-export const MOCK_STATS = 'http://127.0.0.1:8790/stats'
+export const MOCK_URL = 'http://127.0.0.1:8790'
+export const MOCK_STATS = `${MOCK_URL}/stats`
 export const APP_DOMINO = 'http://localhost:8790/app.domino'
+
+/** Inject a fault into the mock LLM (mock-fail / mock-hang / mock-reset). */
+export async function mockPost(
+  request: APIRequestContext,
+  path: 'mock-fail' | 'mock-hang' | 'mock-reset',
+  data: Record<string, unknown> = {}
+): Promise<void> {
+  await request.post(`${MOCK_URL}/${path}`, { data })
+}
 
 export interface Stats {
   llm: number
   login: number
   leads: number
   edits: number
+  /** Injected failures served so far (mock-fail). */
+  fails: number
+  /** Injected stalled streams served so far (mock-hang). */
+  hangs: number
 }
 
 export async function stats(request: APIRequestContext): Promise<Stats> {

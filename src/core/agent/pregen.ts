@@ -18,6 +18,23 @@ export const MAX_PREGEN_TARGETS = 6
 /** Builds in flight at once — overlaps model latency without flooding the provider. */
 export const PREGEN_CONCURRENCY = 2
 
+/**
+ * Hard ceiling for one background build — a user turn waits 300 s for its
+ * screen (LLM_TIMEOUT_MS), but a background build is speculative, and a tap
+ * on the page one is building ADOPTS it: the press then waits on the build's
+ * own deadline before falling back to a live turn. A page screen arrives in
+ * seconds on a healthy provider, so 30 s already carries wide headroom —
+ * anything slower is stuck and re-asking live is faster than waiting for it.
+ */
+export const PREGEN_TIMEOUT_MS = 30_000
+
+/**
+ * Longest silence inside a background build (a user turn tolerates 90 s —
+ * LLM_IDLE_TIMEOUT_MS). A build that goes quiet mid-stream is hung; its
+ * adopting press should learn that in seconds, not after a minute and a half.
+ */
+export const PREGEN_IDLE_TIMEOUT_MS = 12_000
+
 /** One [pages] plan entry, normalized (the section may be absent: always an array). */
 export interface PlannedPage {
   id: string

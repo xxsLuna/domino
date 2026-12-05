@@ -1,0 +1,89 @@
+import { describe, expect, it } from 'vitest'
+import { runPressWithRetry, type PressAttemptOutcome } from './pressRetry'
+
+/** A policy with the loud parts stubbed: record attempts and retries. */
+function harness(opts: {
+  outcomes: PressAttemptOutcome[]
+  laneTakenAtRetry?: boolean
+  allowRetry?: boolean
+}): { attempts: boolean[]; retries: number; waited: number[]; run: () => Promise<PressAttemptOutcome> } {
+  const attempts: boolean[] = []
+  const waited: number[] = []
+  let retries = 0
+  let n = 0
+  let laneFlipped = false
+  return {
+    attempts,
+    get retries() {
+      return retries
+    },
+    waited,
+    run: () =>
+      runPressWithRetry({
+        attempt: async (isRetry) => {
+          attempts.push(isRetry)
+          return opts.outcomes[Math.min(n++, opts.outcomes.length - 1)]
+        },
+        delayMs: 700,
+        wait: async (ms) => {
+          waited.push(ms)
+          if (opts.laneTakenAtRetry) laneFlipped = true
+        },
+        onRetry: () => {
+          retries++
+        },
+        laneTaken: () => laneFlipped,
+        ...(opts.allowRetry === undefined ? {} : { allowRetry: opts.allowRetry })
+      })
+  }
+}
+
+describe('runPressWithRetry', () => {
+  it('applied on the first attempt: no retry, no wait', async () => {
+    const h = harness({ outcomes: ['applied'] })
+    expect(await h.run()).toBe('applied')
+    expect(h.attempts).toEqual([false])
+    expect(h.waited).toEqual([])
+  })
+
+  it('a failed press re-runs exactly once, after the backoff', async () => {
+    const h = harness({ outcomes: ['failed', 'applied'] })
+    expect(await h.run()).toBe('applied')
+    expect(h.attempts).toEqual([false, true])
+    expect(h.waited).toEqual([700])
+    expect(h.retries).toBe(1)
+  })
+
+  it('both attempts failing ends as failed — the second attempt carries the retry marker', async () => {
+    const h = harness({ outcomes: ['failed'] })
+    expect(await h.run()).toBe('failed')
+    expect(h.attempts).toEqual([false, true])
+    expect(h.retries).toBe(1)
+  })
+
+  it('never retries a third time (the budget is engine retry + this one)', async () => {
+    const h = harness({ outcomes: ['failed', 'failed', 'applied'] })
+    await h.run()
+    expect(h.attempts).toHaveLength(2)
+  })
+
+  it('a superseded press stays superseded: no automatic re-run', async () => {
+    const h = harness({ outcomes: ['superseded'] })
+    expect(await h.run()).toBe('superseded')
+    expect(h.attempts).toEqual([false])
+  })
+
+  it('a press the user moved on from is not resurrected after the backoff', async () => {
+    const h = harness({ outcomes: ['failed'], laneTakenAtRetry: true })
+    expect(await h.run()).toBe('failed')
+    expect(h.attempts).toEqual([false]) // the retry never started
+    expect(h.retries).toBe(0)
+  })
+
+  it('no lane taken check before the first failure', async () => {
+    const h = harness({ outcomes: ['failed', 'applied'], allowRetry: false })
+    expect(await h.run()).toBe('failed')
+    expect(h.attempts).toEqual([false]) // retrying could not help (no key)
+    expect(h.retries).toBe(0)
+  })
+})
