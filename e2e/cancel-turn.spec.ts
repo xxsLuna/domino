@@ -42,8 +42,9 @@ const metrics = (page: Page): Promise<MetricsSnapshot> =>
 const resetMetrics = (page: Page): Promise<void> =>
   page.evaluate(() => window.__dominoMetrics?.reset())
 const alert = (page: Page) => page.locator('[role="alert"]')
-/** The Stop control rides the turn status area: the app bar (desktop). */
-const stopButton = (page: Page) => page.getByRole('button', { name: '취소' })
+/** The Stop control rides the turn status area: the app bar (desktop).
+ *  Located by its specific aria-label, not the generic "취소" text. */
+const stopButton = (page: Page) => page.getByRole('button', { name: '생성을 취소합니다' })
 
 /**
  * Wait until the mock reports one more chat connection closed by the client

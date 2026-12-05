@@ -5116,11 +5116,14 @@ export function Runtime({
                 <Spinner size="sm" />
                 <span className="status-text hide-phone">{status || t('rt.generating')}</span>
               </span>
-              {/* Stop this turn — where the turn's own state already sits. */}
+              {/* Stop this turn — where the turn's own state already sits.
+                  Specific accessible name, subdued danger look: it must not
+                  read as a normal secondary action. */}
               <Button
                 size="sm"
                 variant="outline"
-                className="turn-cancel hide-phone"
+                className="turn-cancel hide-phone text-danger"
+                aria-label={t('rt.cancelTurn')}
                 onPress={cancelTurn}
               >
                 {t('common.cancel')}
@@ -5206,7 +5209,8 @@ export function Runtime({
           <Button
             size="sm"
             variant="outline"
-            className="turn-cancel"
+            className="turn-cancel text-danger"
+            aria-label={t('rt.cancelTurn')}
             onPress={cancelTurn}
           >
             {t('common.cancel')}

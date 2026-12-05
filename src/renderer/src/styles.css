@@ -1361,9 +1361,16 @@
   text-overflow: ellipsis;
 }
 /* The pill's Stop control stays tappable where the pill itself lets taps
-   through, and small enough to ride the pill without stretching the line. */
+   through, and small enough to ride the pill without stretching the line.
+   The quiet danger look (with the label's text-danger): the frame reads as
+   a destructive action without shouting — same size, no spacing shifts. */
 .turn-cancel {
   pointer-events: auto;
   flex: none;
   min-width: 0;
+  border-color: color-mix(in oklab, var(--danger) 45%, transparent);
+}
+.turn-cancel:hover,
+.turn-cancel[data-hovered='true'] {
+  background: color-mix(in oklab, var(--danger) 12%, transparent);
 }
