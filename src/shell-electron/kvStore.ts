@@ -1,5 +1,14 @@
 import { createHash } from 'node:crypto'
-import { copyFile, mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import {
+  copyFile,
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  stat,
+  unlink,
+  writeFile
+} from 'node:fs/promises'
 import { join } from 'node:path'
 
 /**
@@ -10,7 +19,12 @@ import { join } from 'node:path'
  * history and graphs all inside, a few MB of disk + DPAPI work per tap, every
  * op queued behind the last. Now:
  *
- * - Everything lives in memory after one lazy load; gets never touch disk.
+ * - Bulk values live in memory behind a byte budget (see `maxBulkBytes`): a
+ *   cold start reads the freshest files first and stops at the budget, and
+ *   once full the least recently used CLEAN value is dropped to make room —
+ *   its per-key file is up to date and stays the source of truth, so a later
+ *   get re-reads it on demand, byte-identical. A value with a pending write
+ *   is never dropped: only what is already on disk can be evicted.
  * - Secrets (BYOK keys, per-domino LLM overrides, auth tokens) stay in the
  *   encrypted `secure-store.json`, written compactly on a short debounce.
  *   When the OS cipher is NOT available the store refuses to write a secret
@@ -59,8 +73,29 @@ export interface KvStoreOptions {
   cipher: Cipher
   /** Write debounce; default 250ms. */
   debounceMs?: number
+  /**
+   * Byte budget for bulk values held in memory; default
+   * `DEFAULT_BULK_BUDGET_BYTES`, `Infinity` to keep everything. Past the
+   * budget the least recently used clean values are evicted back to their
+   * per-key files and re-read on the next get. Secrets never count against
+   * it and are never evicted.
+   */
+  maxBulkBytes?: number
   onError?: (key: string, err: Error) => void
   log?: (message: string) => void
+}
+
+/** What the bulk cache may hold by default: 32 MiB of values. */
+export const DEFAULT_BULK_BUDGET_BYTES = 32 * 1024 * 1024
+
+/**
+ * The budget accounting unit: a V8 string costs up to two bytes per character
+ * (UTF-16 for non-Latin1 text — this app's payloads carry Korean), so the
+ * estimate is deliberately conservative: staying under it keeps the values'
+ * real RSS contribution under it too.
+ */
+export function estimateBulkBytes(key: string, value: string): number {
+  return 2 * (key.length + value.length)
 }
 
 /** Keys that must stay in the encrypted single file. */
@@ -115,8 +150,29 @@ export class KvStore {
   private readonly secretPlain = new Map<string, string>()
   /** Legacy `plain:…` secrets on load are reported once, through `log`. */
   private legacyPlainWarned = false
-  /** bulk key → plain value. */
+  /**
+   * bulk key → plain value, least recently used FIRST: the map order is the
+   * eviction order. Only CLEAN values (the file on disk matches) and values
+   * mid-flush live here; reads re-populate it, `enforceBudget` drains it.
+   */
   private readonly bulk = new Map<string, string>()
+  /** bulk key → its `estimateBulkBytes` share, present for every cached key. */
+  private readonly bulkBytesByKey = new Map<string, number>()
+  /** What `bulkBytesByKey` adds up to. */
+  private bulkMemory = 0
+  /** Bulk keys whose per-key file holds the current value (an evicted one reads back from it). */
+  private readonly onDisk = new Set<string>()
+  /** Secrets removed in memory while the file was unreadable — they stay removed on merge. */
+  private readonly removedSecrets = new Set<string>()
+  /** Bulk keys whose file must be (re)written or deleted. */
+  private readonly dirtyBulk = new Set<string>()
+  /**
+   * Bulk keys mid-flush: the value being written (undefined = a removal).
+   * Neither the eviction nor the read path may treat these as clean — the
+   * disk copy is stale until the pass ends.
+   */
+  private readonly inFlight = new Map<string, string | undefined>()
+  private readonly budget: number
   private loaded: Promise<void> | null = null
   private secretsDirty = false
   /**
@@ -125,14 +181,13 @@ export class KvStore {
    * written over the file until a re-read succeeds.
    */
   private secretsUnreadable = false
-  /** Secrets removed in memory while the file was unreadable — they stay removed on merge. */
-  private readonly removedSecrets = new Set<string>()
-  /** Bulk keys whose file must be (re)written or deleted. */
-  private readonly dirtyBulk = new Set<string>()
   private timer: ReturnType<typeof setTimeout> | null = null
   private writing: Promise<void> = Promise.resolve()
 
-  constructor(private readonly opts: KvStoreOptions) {}
+  constructor(private readonly opts: KvStoreOptions) {
+    const budget = opts.maxBulkBytes ?? 0
+    this.budget = budget > 0 ? budget : DEFAULT_BULK_BUDGET_BYTES
+  }
 
   private get securePath(): string {
     return join(this.opts.dir, SECURE_FILE)
@@ -225,10 +280,12 @@ export class KvStore {
         }
         continue
       }
-      // Migration: bulk data that older builds kept in the secure file.
+      // Migration: bulk data that older builds kept in the secure file. A
+      // per-key file (loaded or evicted-lazy) is newer and wins; the value
+      // is pending until its file lands, so it is cached and marked dirty.
       const plain = this.decode(stored)
-      if (plain !== null && !this.bulk.has(key)) {
-        this.bulk.set(key, plain)
+      if (plain !== null && !this.onDisk.has(key) && !this.bulk.has(key)) {
+        this.remember(key, plain)
         this.dirtyBulk.add(key)
       }
       this.secretsDirty = true
@@ -245,6 +302,14 @@ export class KvStore {
     return true
   }
 
+  /**
+   * One pass over the bulk directory: every intact file is remembered as
+   * "on disk", and the freshest (by file mtime — the only recency a cold
+   * start has) are cached, newest first, until the budget is spent. The
+   * rest are read back on demand, so a store larger than the budget costs
+   * a directory listing and one read per file, not its whole byte count:
+   * a value that does not fit the budget is parsed and dropped on the spot.
+   */
   private async loadBulk(): Promise<void> {
     let names: string[]
     try {
@@ -252,23 +317,86 @@ export class KvStore {
     } catch {
       return // no bulk directory yet
     }
-    await Promise.all(
+    const files = await Promise.all(
       names
         .filter((n) => n.endsWith('.json'))
         .map(async (name) => {
+          const file = join(this.bulkDir, name)
           try {
-            const parsed = JSON.parse(await readFile(join(this.bulkDir, name), 'utf-8')) as BulkFile
-            if (!parsed || typeof parsed.k !== 'string') return
-            if (typeof parsed.v === 'string') this.bulk.set(parsed.k, parsed.v)
-            else if (typeof parsed.e === 'string') {
-              const plain = this.decode(parsed.e)
-              if (plain !== null) this.bulk.set(parsed.k, plain)
-            }
+            return { file, mtimeMs: (await stat(file)).mtimeMs }
           } catch {
-            /* a torn or foreign file — skip it */
+            return null // vanished mid-listing
           }
         })
     )
+    type Loaded = { key: string; plain: string; mtimeMs: number }
+    const keep: Loaded[] = []
+    let bytes = 0
+    const ordered = files
+      .filter((f): f is { file: string; mtimeMs: number } => f !== null)
+      .sort((a, b) => b.mtimeMs - a.mtimeMs)
+    for (const entry of ordered) {
+      let plain: string | null = null
+      let key: string | null = null
+      try {
+        const parsed = JSON.parse(await readFile(entry.file, 'utf-8')) as BulkFile
+        if (parsed && typeof parsed.k === 'string') {
+          key = parsed.k
+          if (typeof parsed.v === 'string') plain = parsed.v
+          else if (typeof parsed.e === 'string') plain = this.decode(parsed.e)
+        }
+      } catch {
+        /* a torn or foreign file — skip it */
+      }
+      if (key === null || plain === null) continue
+      this.onDisk.add(key)
+      // Read freshest first, so the budget goes to the likeliest reuse; a
+      // value that does not fit the budget is dropped here, not cached and
+      // drained. (The first, freshest file is kept even alone over budget —
+      // same exemption enforceBudget gives it.)
+      if (keep.length && bytes + estimateBulkBytes(key, plain) > this.budget) continue
+      keep.push({ key, plain, mtimeMs: entry.mtimeMs })
+      bytes += estimateBulkBytes(key, plain)
+    }
+    // Cache oldest-first (descending mtime came out newest-first): the bulk
+    // map's insertion order is the eviction order.
+    keep.sort((a, b) => a.mtimeMs - b.mtimeMs)
+    for (const f of keep) this.remember(f.key, f.plain)
+  }
+
+  /** Cache a value known to be intact on disk (or about to be written), at the LRU's fresh end. */
+  private remember(key: string, plain: string): void {
+    this.bulkMemory -= this.bulkBytesByKey.get(key) ?? 0
+    this.bulk.delete(key) // re-insert: map order is the eviction order
+    this.bulk.set(key, plain)
+    const bytes = estimateBulkBytes(key, plain)
+    this.bulkBytesByKey.set(key, bytes)
+    this.bulkMemory += bytes
+  }
+
+  /** Drop a value from the cache; its file (current, or pending removal) stays the record. */
+  private drop(key: string): void {
+    this.bulkMemory -= this.bulkBytesByKey.get(key) ?? 0
+    this.bulkBytesByKey.delete(key)
+    this.bulk.delete(key)
+  }
+
+  /**
+   * Drain the cache back to the budget, evicting the least recently used
+   * CLEAN values first. A pending write is never evicted (its bytes exist
+   * nowhere else), and the freshest entry stays even over budget — one
+   * value bigger than the whole cap must not re-read its file on every get.
+   */
+  private enforceBudget(): void {
+    if (this.bulkMemory <= this.budget) return
+    let freshest: string | undefined
+    for (const key of this.bulk.keys()) freshest = key
+    for (const key of [...this.bulk.keys()]) {
+      if (this.bulkMemory <= this.budget) return
+      if (key === freshest) return // everything left is pending, or the one entry in use
+      if (this.dirtyBulk.has(key) || this.inFlight.has(key)) continue
+      this.drop(key)
+    }
   }
 
   /** Stored secret form → plain (null when it can't be decrypted). */
@@ -307,7 +435,51 @@ export class KvStore {
       if (plain !== null) this.secretPlain.set(key, plain)
       return plain
     }
-    return this.bulk.get(key) ?? null
+    return this.readBulk(key)
+  }
+
+  /**
+   * Serve one bulk value: the cache first, then the per-key file of an
+   * evicted one (which re-enters the cache at the fresh end). A key with a
+   * pending write answers from memory alone — a value pending removal must
+   * not resurrect from the stale file still sitting on disk.
+   */
+  private async readBulk(key: string): Promise<string | null> {
+    if (this.dirtyBulk.has(key) || this.inFlight.has(key)) return this.bulk.get(key) ?? null
+    const hit = this.bulk.get(key)
+    if (hit !== undefined) {
+      this.remember(key, hit) // touch: moves to the fresh end of the LRU
+      return hit
+    }
+    if (!this.onDisk.has(key)) return null // never set (or its file is gone): no probe
+    const plain = await this.readBulkFile(key)
+    if (plain === null) return null
+    // A set or remove that landed during the read outranks the disk copy.
+    if (this.dirtyBulk.has(key) || this.inFlight.has(key)) return this.bulk.get(key) ?? null
+    if (!this.onDisk.has(key)) return null // its removal flushed mid-read
+    this.remember(key, plain)
+    this.enforceBudget()
+    return plain
+  }
+
+  /** Read one bulk file; a missing or torn one takes the key out of `onDisk`. */
+  private async readBulkFile(key: string): Promise<string | null> {
+    try {
+      const parsed = JSON.parse(
+        await readFile(join(this.bulkDir, bulkFileName(key)), 'utf-8')
+      ) as BulkFile
+      if (parsed && typeof parsed.k === 'string' && parsed.k === key) {
+        if (typeof parsed.v === 'string') return parsed.v
+        if (typeof parsed.e === 'string') {
+          const plain = this.decode(parsed.e)
+          if (plain !== null) return plain
+        }
+      }
+    } catch {
+      /* gone or torn */
+    }
+    this.onDisk.delete(key)
+    return null
   }
 
   async getMany(keys: string[]): Promise<Array<string | null>> {
@@ -332,8 +504,11 @@ export class KvStore {
       this.secretPlain.set(key, value)
       this.removedSecrets.delete(key)
     } else {
-      this.bulk.set(key, value)
+      // Cached at the fresh end and marked dirty BEFORE the budget drain:
+      // this value exists only in memory until the debounce writes it.
+      this.remember(key, value)
       this.dirtyBulk.add(key)
+      this.enforceBudget()
     }
     this.schedule()
   }
@@ -348,7 +523,9 @@ export class KvStore {
         this.secretsDirty = true
       }
     } else {
-      this.bulk.delete(key)
+      // The tombstone rides the flush; the value (if still cached) leaves
+      // the budget accounting with it, the file on the next pass.
+      this.drop(key)
       this.dirtyBulk.add(key)
     }
     this.schedule()
@@ -364,8 +541,35 @@ export class KvStore {
       const plain = await this.get(key)
       if (plain !== null) out.push([key, plain])
     }
+    // Cached bulk values, then the evicted ones: storage management sizes
+    // every key, so a value back on disk is read from it — read-only, the
+    // cache (and the budget) stays untouched.
     for (const entry of this.bulk) out.push(entry)
+    for (const key of this.onDisk) {
+      if (this.bulk.has(key) || this.dirtyBulk.has(key) || this.inFlight.has(key)) continue
+      const plain = await this.readBulkFile(key)
+      if (plain !== null) out.push([key, plain])
+    }
     return out
+  }
+
+  /**
+   * Bulk-cache accounting for diagnostics and tests (after the store has
+   * loaded). `memoryBytes` is the `estimateBulkBytes` sum the budget applies
+   * to; pending writes can put it over the budget until their pass lands.
+   */
+  bulkStats(): { budgetBytes: number; memoryBytes: number; cachedKeys: number; diskKeys: number } {
+    return {
+      budgetBytes: this.budget,
+      memoryBytes: this.bulkMemory,
+      cachedKeys: this.bulk.size,
+      diskKeys: this.onDisk.size
+    }
+  }
+
+  /** Cached bulk keys in eviction order (first one out when the budget drains). */
+  bulkCachedKeys(): string[] {
+    return [...this.bulk.keys()]
   }
 
   /**
@@ -414,15 +618,26 @@ export class KvStore {
     this.dirtyBulk.clear()
     let bulkOk = true
     if (keys.length) {
+      // The flush values are captured here, before the first await: from
+      // this point to the pass's end the keys are in flight — neither a new
+      // eviction nor a new set may rewrite what this pass owes the disk.
+      for (const key of keys) this.inFlight.set(key, this.bulk.get(key))
       try {
         await mkdir(this.bulkDir, { recursive: true })
-        bulkOk = (await Promise.all(keys.map((key) => this.writeBulk(key)))).every(Boolean)
+        bulkOk = (
+          await Promise.all(keys.map((key) => this.writeBulk(key, this.inFlight.get(key))))
+        ).every(Boolean)
       } catch (err) {
         for (const key of keys) this.dirtyBulk.add(key)
         this.report(BULK_DIR, err)
         bulkOk = false
+      } finally {
+        this.inFlight.clear()
       }
     }
+    // Everything this pass made clean is now eviction-eligible again: drain
+    // any backlog the pending writes left above the budget.
+    this.enforceBudget()
     // Never drop migrated bulk keys from the secure file before they landed
     // in their own files: the secure rewrite waits for a clean bulk pass.
     if (this.secretsDirty && bulkOk) {
@@ -443,14 +658,15 @@ export class KvStore {
     }
   }
 
-  private async writeBulk(key: string): Promise<boolean> {
+  /** Write (or unlink) one bulk key; `value` is the snapshot the pass captured. */
+  private async writeBulk(key: string, value: string | undefined): Promise<boolean> {
     const file = join(this.bulkDir, bulkFileName(key))
-    const value = this.bulk.get(key)
     try {
       if (value === undefined) {
         await unlink(file).catch((err: NodeJS.ErrnoException) => {
           if (err.code !== 'ENOENT') throw err
         })
+        this.onDisk.delete(key)
         return true
       }
       // Encrypted whenever the cipher is there (every bulk value may hold
@@ -459,6 +675,7 @@ export class KvStore {
         ? { k: key, e: this.opts.cipher.encrypt(value) }
         : { k: key, v: value }
       await atomicWrite(file, JSON.stringify(body))
+      this.onDisk.add(key)
       return true
     } catch (err) {
       this.dirtyBulk.add(key) // retried on the next pass
