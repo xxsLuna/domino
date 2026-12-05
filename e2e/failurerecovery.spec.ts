@@ -19,6 +19,7 @@ interface MetricsSnapshot {
   pregenFailed: number
   pregenCancelled: number
   userTurns: number
+  userTurnsCancelled: number
   pressRetries: number
   pressAnsweredCache: number
   pressAdoptions: number

@@ -8,7 +8,9 @@
  * turn execution and the lane guard so a superseded press stays superseded.
  */
 
-export type PressAttemptOutcome = 'applied' | 'failed' | 'superseded'
+import type { CancelAwareTurnOutcome } from './cancel'
+
+export type PressAttemptOutcome = CancelAwareTurnOutcome
 
 export interface PressRetryPolicy {
   /**
@@ -32,7 +34,11 @@ export interface PressRetryPolicy {
   allowRetry?: boolean
 }
 
-/** Run the press; on failure wait out the backoff and run it once more. */
+/**
+ * Run the press; on failure wait out the backoff and run it once more. Only
+ * a FAILED press spends the budget: a turn the user cancelled (or that was
+ * superseded) is an answer of its own, never something to resurrect.
+ */
 export async function runPressWithRetry(policy: PressRetryPolicy): Promise<PressAttemptOutcome> {
   const first = await policy.attempt(false)
   if (first !== 'failed' || policy.allowRetry === false || policy.laneTaken()) return first

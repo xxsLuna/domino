@@ -74,6 +74,17 @@ describe('runPressWithRetry', () => {
     expect(h.attempts).toEqual([false])
   })
 
+  it('a press the user cancelled is never retried — cancelled is its own outcome', async () => {
+    // The press-retry path exists for PROVIDER failures. A turn the user
+    // stopped with the cancel control is not a failure: the budget stays
+    // untouched and the press is not resurrected behind the user's back.
+    const h = harness({ outcomes: ['cancelled'] })
+    expect(await h.run()).toBe('cancelled')
+    expect(h.attempts).toEqual([false])
+    expect(h.waited).toEqual([])
+    expect(h.retries).toBe(0)
+  })
+
   it('a press the user moved on from is not resurrected after the backoff', async () => {
     const h = harness({ outcomes: ['failed'], laneTakenAtRetry: true })
     expect(await h.run()).toBe('failed')

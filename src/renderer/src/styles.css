@@ -1360,3 +1360,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* The pill's Stop control stays tappable where the pill itself lets taps
+   through, and small enough to ride the pill without stretching the line. */
+.turn-cancel {
+  pointer-events: auto;
+  flex: none;
+  min-width: 0;
+}

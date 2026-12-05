@@ -127,6 +127,12 @@ import {
 import { turnMetrics } from '@core/runtime/metrics'
 import { runPressWithRetry } from '@core/runtime/pressRetry'
 import {
+  cancelTurnSignal,
+  isUserCancelled,
+  turnOutcomeAfterAbort,
+  type CancelAwareTurnOutcome
+} from '@core/runtime/cancel'
+import {
   actionCacheKey,
   clickPregenPrompt,
   editTurnPrompt,
@@ -234,8 +240,9 @@ interface RuntimeProps {
   onAllowExternal?: () => void
 }
 
-/** How a turn ended: applied to a screen, failed, or taken over by a newer turn. */
-type TurnOutcome = 'applied' | 'failed' | 'superseded'
+/** How a turn ended: applied to a screen, failed, taken over by a newer turn,
+ *  or stopped by the user (its own outcome: never retried, never a failure). */
+type TurnOutcome = CancelAwareTurnOutcome
 
 /** What one turn answers, and how its answer may be reused. */
 interface TurnOptions {
@@ -1759,7 +1766,8 @@ export function Runtime({
         // aged ones refresh behind the turn.
         await prefetchForTurn()
         // Superseded while waiting: never send a request nobody will read.
-        if (turnSeq.current !== myTurn || abort.signal.aborted) return 'superseded'
+        if (turnSeq.current !== myTurn || abort.signal.aborted)
+          return isUserCancelled(abort.signal) ? 'cancelled' : 'superseded'
         // One snapshot per turn: the engine diffs responses against it, the
         // prompt describes screens built from it. The stable part is the
         // provider-cached prefix; the dynamic part follows it.
@@ -2079,8 +2087,13 @@ export function Runtime({
       }
       // Superseded after applying still counts as applied (the queue advances);
       // superseded before finishing keeps its queue head for the re-drain.
-      if (completed) return 'applied'
-      return turnSeq.current === myTurn ? 'failed' : 'superseded'
+      // A turn the user stopped is its own outcome: no failure banner, no
+      // automatic retry, and the cancel counter — not the stall — sees it.
+      return turnOutcomeAfterAbort({
+        completed,
+        myTurn: turnSeq.current === myTurn,
+        signal: abort.signal
+      })
     },
     [
       apiRuntime,
@@ -2120,7 +2133,8 @@ export function Runtime({
    * this one retry.
    * Without a key nothing can answer a press, so no retry and no hiding — the
    * banner already points at Settings. A press the user navigated away from
-   * is never resurrected (the lane guard).
+   * is never resurrected (the lane guard), and one the user cancelled never
+   * reaches the retry path at all: a stop is an answer of its own.
    */
   const runPress = useCallback(
     async (prompt: string, cacheKey: string | null, opts?: TurnOptions): Promise<TurnOutcome> => {
@@ -2154,6 +2168,37 @@ export function Runtime({
     },
     [config, runTurn]
   )
+
+  /**
+   * Stop the running turn NOW, from the turn status area: the request's own
+   * signal aborts with the user-cancel reason, so the stream closes at once
+   * (the native plugin reports `cancelled=1`) instead of running to its
+   * natural end. The UI leaves the generating state on this click — not at
+   * the next provider chunk — and the partial work is discarded: previews
+   * drop, nothing half-drawn is kept, and the answer is never cached.
+   * A stop is not a failure: no banner, no automatic press-retry, and the
+   * metrics count it as cancelled in its own bucket.
+   */
+  const cancelTurn = useCallback((): void => {
+    const controller = turnAbortRef.current
+    if (!controller || !cancelTurnSignal(controller)) return
+    // The lane stays OWNED (no turnSeq bump): the turn unwinds through its
+    // own finally and lands on 'cancelled', not 'failed'. Until that finally
+    // runs, clear the streaming UI here, on the click — not at a chunk.
+    turnActiveRef.current = false
+    turnActionRef.current = null
+    setStreaming(false)
+    setPreviewSpec(null)
+    setPendingNav(null)
+    setStatus('')
+    cancelGauge()
+    // A stopped edit must not hold the lane either: drain any queued request.
+    if (turnKindRef.current === 'edit') clearEditHighlight()
+    turnKindRef.current = null
+    editDrainRef.current?.()
+    turnMetrics.record('userTurnsCancelled')
+    armResultToast({ kind: 'notice', text: t('rt.turnCancelled'), target: null }, 4_000)
+  }, [armResultToast, cancelGauge, clearEditHighlight])
 
   /* ------------------------- background pre-generation ------------------------- */
 
@@ -3587,9 +3632,11 @@ export function Runtime({
    * screen from scratch. Its previews stream on screen and its result is
    * this press's answer. A later tap or interrupt supersedes the adoption
    * like any turn — the build then finishes in the background as before
-   * (a user turn releases an adoption, it never aborts the build). If the
-   * adopted build fails, the press is answered live through runPress: the
-   * background failure itself never surfaces as a user error.
+   * (a superseded adoption is released, never aborted: lane separation).
+   * Only a press of the CANCEL control ends the adopted build too — that
+   * request IS the turn the user stopped. If the adopted build fails, the
+   * press is answered live through runPress: the background failure itself
+   * never surfaces as a user error.
    */
   const adoptBuild = useCallback(
     (
@@ -3630,6 +3677,13 @@ export function Runtime({
         onSettle: (result) => {
           // The user moved on: let it finish as an ordinary background build.
           if (turnSeq.current !== myTurn) return false
+          // The user STOPPED this turn: the build rode the same lane, so the
+          // settle is expected and must not resurrect the press (a live
+          // re-press behind a cancel is the opposite of what was asked).
+          if (lane.signal.aborted) {
+            if (turnAbortRef.current === lane) turnAbortRef.current = null
+            return false
+          }
           const screen = result.spec ? adoptedScreen(build, result.spec) : null
           if (!screen) {
             // The build failed: the press still gets its answer, live — with
@@ -3658,7 +3712,18 @@ export function Runtime({
         }
       }
       if (builds.adopt(build.key, adoption)) turnMetrics.record('pressAdoptions')
-      lane.signal.addEventListener('abort', () => builds.release(build, adoption), { once: true })
+      lane.signal.addEventListener(
+        'abort',
+        () => {
+          // A turn the USER stopped closes the request it was streaming —
+          // and this adoption IS that request, so the build goes with it.
+          // Anything else that ends the adoption (a newer press, a
+          // navigation) releases the build to the background as before.
+          if (isUserCancelled(lane.signal)) build.controller.abort(lane.signal.reason)
+          else builds.release(build, adoption)
+        },
+        { once: true }
+      )
       return true
     },
     [adoptedScreen, clearEditHighlight, finalizeSpec, finishGauge, runPress, startGauge]
@@ -5042,14 +5107,25 @@ export function Runtime({
         </form>
         <div className="app-bar-actions">
           {streaming ? (
-            <span
-              className="flex items-center gap-2 text-xs text-muted"
-              role="status"
-              aria-live="polite"
-            >
-              <Spinner size="sm" />
-              <span className="status-text hide-phone">{status || t('rt.generating')}</span>
-            </span>
+            <>
+              <span
+                className="flex items-center gap-2 text-xs text-muted"
+                role="status"
+                aria-live="polite"
+              >
+                <Spinner size="sm" />
+                <span className="status-text hide-phone">{status || t('rt.generating')}</span>
+              </span>
+              {/* Stop this turn — where the turn's own state already sits. */}
+              <Button
+                size="sm"
+                variant="outline"
+                className="turn-cancel hide-phone"
+                onPress={cancelTurn}
+              >
+                {t('common.cancel')}
+              </Button>
+            </>
           ) : null}
           {lastUsage !== null ? (
             <span className="usage-chip" role="status">
@@ -5119,11 +5195,22 @@ export function Runtime({
         </div>
       </header>
       {/* Phones: the bar is too narrow for a status line — a floating pill
-          under it carries the same live text so a 15s turn never looks dead. */}
+          under it carries the same live text so a 15s turn never looks dead,
+          and the same Stop control the desktop bar carries. */}
       {streaming ? (
-        <div className="turn-status phone-only" role="status" aria-live="polite">
-          <Spinner size="sm" />
-          <span>{status || t('rt.generating')}</span>
+        <div className="turn-status phone-only">
+          <span className="flex items-center gap-2" role="status" aria-live="polite">
+            <Spinner size="sm" />
+            <span>{status || t('rt.generating')}</span>
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            className="turn-cancel"
+            onPress={cancelTurn}
+          >
+            {t('common.cancel')}
+          </Button>
         </div>
       ) : null}
 
