@@ -22,6 +22,8 @@ export interface Stats {
   fails: number
   /** Injected stalled streams served so far (mock-hang). */
   hangs: number
+  /** Chat streams the CLIENT hung up on before the server was done. */
+  closed: number
 }
 
 export async function stats(request: APIRequestContext): Promise<Stats> {

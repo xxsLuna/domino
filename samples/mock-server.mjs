@@ -8,7 +8,8 @@
  *                              call_api tool calls based on the conversation
  *   POST /mock-fail          → the next N chat calls answer with an HTTP status
  *   POST /mock-hang          → the next N chat calls stall after the first SSE
- *                              chunk (scope=pregen: background builds only)
+ *                              chunk (scope=pregen: background builds only).
+ *                              A client that hangs up on one bumps `closed`.
  *   POST /mock-reset         → clear both injections
  *   GET  /app.domino         → the ExampleCRM definition wired to this server
  *   GET  /perf.domino        → PerfGrid: the 200-row field-performance fixture
@@ -20,7 +21,7 @@ import { createServer } from 'node:http'
 
 const PORT = Number(process.env.PORT ?? 8787)
 const CHUNK_MS = Number(process.env.CHUNK_MS ?? 12)
-const stats = { llm: 0, login: 0, leads: 0, edits: 0, fails: 0, hangs: 0 }
+const stats = { llm: 0, login: 0, leads: 0, edits: 0, fails: 0, hangs: 0, closed: 0 }
 
 /** Serves of /changed.domino — the first fetch has no external, later ones do. */
 let changedServes = 0
@@ -895,13 +896,22 @@ async function streamChat(res, body) {
     // when it goes — a 90s timer releases the socket if the client never does.
     const timer = setTimeout(() => res.end(), 90_000)
     timer.unref?.()
-    res.on('close', () => clearTimeout(timer))
+    res.on('close', () => {
+      clearTimeout(timer)
+      // The client hung up before the server was done (a cancel or a
+      // superseded turn): the request ENDED then, and `closed` timestamps
+      // that — the QA probe measures press-to-close from it.
+      if (!res.writableEnded) stats.closed++
+    })
     return
   }
   res.writeHead(200, {
     'content-type': 'text/event-stream',
     'cache-control': 'no-cache',
     ...cors
+  })
+  res.on('close', () => {
+    if (!res.writableEnded) stats.closed++
   })
   const isMaker = (body.tools ?? []).some((t) => (t.function?.name ?? t.name) === 'write_domino')
   const calls = isMaker ? planMakerCalls(body.messages ?? []) : planToolCalls(body.messages ?? [])

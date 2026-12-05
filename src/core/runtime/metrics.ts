@@ -31,6 +31,8 @@ export interface TurnMetricsSnapshot {
   pressAnsweredAdoption: number
   /** Presses answered by a live turn (initial or retried — see pressRetries). */
   pressAnsweredLive: number
+  /** Turns the user stopped with the cancel control (its own outcome: not a stall). */
+  userTurnsCancelled: number
 }
 
 export type TurnMetricsEvent = keyof TurnMetricsSnapshot
@@ -45,7 +47,8 @@ const ZERO: TurnMetricsSnapshot = {
   pressAnsweredCache: 0,
   pressAdoptions: 0,
   pressAnsweredAdoption: 0,
-  pressAnsweredLive: 0
+  pressAnsweredLive: 0,
+  userTurnsCancelled: 0
 }
 
 export class TurnMetrics {

@@ -20,6 +20,7 @@ describe('TurnMetrics', () => {
     m.record('pressAdoptions')
     m.record('pressAnsweredAdoption')
     m.record('pressAnsweredLive')
+    m.record('userTurnsCancelled')
     const snap = m.snapshot()
     expect(snap).toEqual({
       pregenStarted: 2,
@@ -31,7 +32,8 @@ describe('TurnMetrics', () => {
       pressAnsweredCache: 1,
       pressAdoptions: 1,
       pressAnsweredAdoption: 1,
-      pressAnsweredLive: 1
+      pressAnsweredLive: 1,
+      userTurnsCancelled: 1
     })
     // The snapshot is a copy: mutating it must not change future snapshots.
     snap.userTurns = 99
