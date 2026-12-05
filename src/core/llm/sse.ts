@@ -1,11 +1,14 @@
 /** Minimal SSE (text/event-stream) reader over fetch responses, plus the guarded request that opens one. */
 
-import { httpFetch, readTextCapped } from '../net'
+import { httpFetch, httpStream, readTextCapped } from '../net'
 import { LLMRequestError, abortReason, parseRetryAfter } from './retry'
 import { LLM_IDLE_TIMEOUT_MS, LLM_TIMEOUT_MS } from './types'
 
 /** A single SSE line beyond this is pathological — stop buffering it. */
 const MAX_LINE_CHARS = 1_000_000
+
+/** Statuses that must not carry a body (Response construction rejects one). */
+const NULL_BODY_STATUS = new Set([101, 204, 205, 304])
 
 /** Raised when a request goes silent for longer than the idle window. */
 export class LLMStallError extends Error {
@@ -94,17 +97,52 @@ export async function openStream(
   const headerTimer = setTimeout(() => ctl.abort(new LLMStallError(idleMs)), idleMs)
   let res: Response
   try {
-    res = await raceAbort(
-      httpFetch(url, {
-        method: 'POST',
-        headers: init.headers,
-        body: init.body,
-        signal: ctl.signal
-      }),
+    // Where a native streaming transport is installed (Android: CapacitorHttp's
+    // patched fetch buffers the whole body, so SSE would never stream), the
+    // stream opens over the shell's own connection instead of fetch. The head
+    // carries the status; a failed status arrives as a non-2xx head plus a
+    // body that errors with the provider's own detail. The transport watches
+    // ctl.signal, so caller cancellation and both timeouts reach the socket
+    // exactly as they would through fetch's signal.
+    const stream = httpStream(
+      url,
+      { method: 'POST', headers: init.headers, body: init.body, idleMs, timeoutMs },
       ctl.signal
     )
+    if (stream) {
+      const head = await raceAbort(stream.head, ctl.signal)
+      if (head.status < 200 || head.status >= 300) {
+        let detail: string
+        try {
+          detail = await readTextCapped(new Response(stream.body), 8_192)
+        } catch (err) {
+          detail = err instanceof Error ? err.message : String(err)
+        }
+        guard.release()
+        throw new LLMRequestError(
+          `LLM request failed: ${errorText(head.status, head.statusText, detail)}`,
+          { status: head.status, retryAfterMs: parseRetryAfter(new Headers(head.headers)) }
+        )
+      }
+      res = new Response(NULL_BODY_STATUS.has(head.status) ? null : stream.body, {
+        status: head.status,
+        statusText: head.statusText,
+        headers: head.headers
+      })
+    } else {
+      res = await raceAbort(
+        httpFetch(url, {
+          method: 'POST',
+          headers: init.headers,
+          body: init.body,
+          signal: ctl.signal
+        }),
+        ctl.signal
+      )
+    }
   } catch (err) {
     guard.release()
+    if (err instanceof LLMRequestError) throw err // a failed status, already shaped
     if (ctl.signal.aborted) throw abortReason(ctl.signal)
     const msg = err instanceof Error ? err.message : String(err)
     throw new LLMRequestError(`LLM request failed: network error — ${msg}`, { retryable: true })
@@ -224,17 +262,28 @@ export async function* sseData(res: Response, opts: SseOptions = {}): AsyncGener
 
 /** Read an error body with a size cap — it ends up in a user-facing message. */
 export async function readError(res: Response): Promise<string> {
-  let detail = ''
+  let raw = ''
   try {
-    detail = await readTextCapped(res, 8_192)
+    raw = await readTextCapped(res, 8_192)
   } catch {
     /* ignore */
   }
+  return errorText(res.status, res.statusText, raw)
+}
+
+/**
+ * A provider failure as the user reads it: the status line plus the error
+ * message the body carries (JSON `error.message` or the raw text), capped.
+ * Shared by the fetch path (body read here) and the native stream path (the
+ * body arrives pre-rejected, carrying this same detail).
+ */
+export function errorText(status: number, statusText: string, raw: string): string {
+  let detail = raw
   try {
     const parsed = JSON.parse(detail) as { error?: { message?: string } }
-    detail = parsed.error?.message ?? detail
+    detail = parsed.error?.message ?? raw
   } catch {
     /* keep raw */
   }
-  return `${res.status} ${res.statusText}${detail ? ` — ${detail.slice(0, 500)}` : ''}`
+  return `${status} ${statusText}${detail ? ` — ${detail.slice(0, 500)}` : ''}`
 }

@@ -1,10 +1,11 @@
-import { Capacitor, SystemBars, SystemBarsStyle } from '@capacitor/core'
+import { Capacitor, registerPlugin, SystemBars, SystemBarsStyle } from '@capacitor/core'
 import { SecureStorage } from '@aparajita/capacitor-secure-storage'
-import { bridgedFetch, setHttpFetch, type NetTransport } from '@core/net'
+import { bridgedFetch, setHttpFetch, setStreamTransport, type NetTransport } from '@core/net'
 import type { KeyValueStorage } from '@core/session/prefs'
 import { isQuotaError, type BulkKeyValueStorage } from '@core/session/kv'
 import { withQuotaRelief, type StorageErrorEvent } from '@core/session/storageAudit'
 import { externalHrefFor } from '@core/ui/links'
+import type { NativeStreamPlugin } from './nativeStream'
 
 /**
  * Platform bridge: the renderer talks to Electron through window.dominoBridge
@@ -151,7 +152,40 @@ export function installPlatformFetch(): void {
   // relay proxy (see vite.web.config.ts) — same marker header as /zen. The
   // relay only exists on the vite dev/preview server; production web hosting
   // must deploy its own endpoint at /relay with the same rules.
-  if (!Capacitor.isNativePlatform()) setHttpFetch(relayFetch(globalThis.fetch.bind(globalThis)))
+  if (!Capacitor.isNativePlatform()) {
+    setHttpFetch(relayFetch(globalThis.fetch.bind(globalThis)))
+    return
+  }
+  installNativeStream()
+}
+
+/**
+ * Android only: streamed LLM responses open on the DominoStream plugin's own
+ * socket instead of the CapacitorHttp-patched fetch — that one resolves only
+ * once the whole body has arrived, so an SSE turn showed no first token until
+ * the answer was complete and cancelling a turn left the native request
+ * running. Everything else (feeds, [api] calls, error bodies) stays on
+ * CapacitorHttp, which exists to bypass provider CORS. Without the plugin
+ * (web build, older install) the stream transport simply stays unset and the
+ * current fetch path keeps serving unchanged.
+ */
+function installNativeStream(): void {
+  if (Capacitor.getPlatform() !== 'android') return
+  if (!Capacitor.isPluginAvailable('DominoStream')) {
+    // Instrumentation the owner contract asks for: a device run can see, on
+    // the one log path the app has, that streams ride the buffered fallback.
+    console.info('[domino-stream] fallback=plugin-missing (today\'s buffered fetch path)')
+    return
+  }
+  void import('./nativeStream')
+    .then(({ createNativeStreamTransport }) => {
+      setStreamTransport(
+        createNativeStreamTransport(registerPlugin<NativeStreamPlugin>('DominoStream'))
+      )
+    })
+    .catch(() => {
+      console.info('[domino-stream] fallback=adapter-unavailable (today\'s buffered fetch path)')
+    })
 }
 
 const RELAY_CLIENT_HEADER = 'x-domino-client'

@@ -12,6 +12,9 @@ public class MainActivity extends BridgeActivity {
         // App-owned plugin reading "Open with" documents (content://… streams);
         // it must be registered before super.onCreate() builds the bridge.
         registerPlugin(DominoDocumentPlugin.class);
+        // Streaming HTTP for LLM SSE: CapacitorHttp's patched fetch buffers the
+        // whole body, so streamed answers need their own native connection.
+        registerPlugin(DominoStreamPlugin.class);
         // Draw behind the status/navigation bars; the web app pads itself with
         // the safe-area insets Capacitor's SystemBars plugin provides.
         // Bars start DARK (light icons, transparent): auto-detection keyed off
