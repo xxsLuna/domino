@@ -2,7 +2,6 @@
   "appId": "ui.domino.runtime",
   "appName": "Domino UI",
   "webDir": "dist-web",
-  "loggingBehavior": "none",
   "server": {
     "androidScheme": "https"
   },

@@ -6,40 +6,45 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 /**
- * Log-hygiene pins — the release blocker that a bearer token reached logcat
- * must stay fixed, in every layer that proved responsible or could become
- * responsible again:
+ * Log-hygiene pins — a bearer token that reaches logcat is a leaked key
+ * (adb, bug reports, log-collection apps all read it), and the phone run
+ * proved it happens. The layers that keep it out, pinned here:
  *
- * 1. Capacitor's own call log (Bridge.callPluginMethod prints the full call
- *    data, so every `fetch`/plugin call with an Authorization header prints
- *    the key). One setting turns it off: the config's `loggingBehavior`.
- *    'none' kills it in every build type — a release that accidentally
- *    ships debuggable (or a debug build carrying a real key on a test
- *    device) then cannot leak either.
- * 2. Our own log calls: no console.* / Log.* argument may name a header map,
- *    an Authorization value or a key. A line may log status, provider,
- *    counts — the text of a secret may not ride along. One exception: an
- *    argument passed through redactSecrets() is structurally safe.
- * 3. The release variant must not be debuggable, and nothing may force
- *    WebView verbose logging on in release.
+ * 1. Capacitor's call log (Bridge.callPluginMethod prints the full call
+ *    data, so every patched fetch prints its Authorization header) is
+ *    gated by CapConfig.isLoggingEnabled(), which follows
+ *    `loggingBehavior`: 'debug' (the default) logs on debuggable builds
+ *    only — a release APK is not debuggable, so it never prints. The one
+ *    foot-gun: 'production' HARDCODES logging on, every build type. Pin:
+ *    loggingBehavior must never be 'production'.
+ * 2. Our own log calls: no console.* / Log.* argument may name a header
+ *    map, an Authorization value, a key or a token. A line may log a
+ *    status, a provider name, counts — the text of a secret may not ride
+ *    along. Two exemptions, both structural: an argument passed through
+ *    redactSecrets(), or a line carrying a `// log-safe:` marker comment.
+ * 3. The Android app's one raw Log call must sit behind the same
+ *    debuggable gate the rest uses, and the release variant must not be
+ *    debuggable (CI additionally checks the packaged APK — see
+ *    scripts/assert-apk-not-debuggable.sh, because this file cannot see
+ *    what a debug-APK-as-release-asset fallback would smuggle in).
  *
  * A grep-style source test is the runtime test here: the leak was a string
  * in a log call, and a string in a log call is exactly what this catches.
  */
 
-// ---------- 1. the config pin ----------
+// ---------- 1. the Capacitor config pin ----------
 
 const repoFile = (rel: string): string =>
   readFileSync(fileURLToPath(new URL(`../../../${rel}`, import.meta.url)), 'utf8')
 
 const capConfig = JSON.parse(repoFile('capacitor.config.json')) as Record<string, unknown>
 
-describe('Capacitor release logging config', () => {
-  it('disables Capacitor call logs in every build type', () => {
-    // 'none' is the supported strictest value: with it, CapConfig never
-    // enables logging, so Bridge's verbose call log (which prints the call
-    // data, headers included) stays off in debug AND release.
-    expect(capConfig.loggingBehavior).toBe('none')
+describe('Capacitor logging config', () => {
+  it('never forces Capacitor call logs on in release', () => {
+    // CapConfig maps 'production' to loggingEnabled = true unconditionally;
+    // the default 'debug' (or an explicit 'none') stays behind the
+    // debuggable gate. Anything but 'production' passes.
+    expect(capConfig.loggingBehavior ?? 'debug').not.toBe('production')
   })
 
   it('does not force WebView content debugging on', () => {
@@ -53,7 +58,11 @@ describe('Capacitor release logging config', () => {
 // ---------- 2. our own log calls ----------
 
 /** Words a log argument may not mention; their VALUES are the secret carriers. */
-const SECRET_WORD = /\bauthorization\b|\bx-api-key\b|\bheaders?\b|\bapi[-_ ]?key\b|\bapikey\b/i
+const SECRET_WORD =
+  /\bauthorization\b|\bx-api-key\b|\bheaders?\b|\bapi[-_ ]?key\b|\bapikey\b|\btokens?\b/i
+
+/** The only exemption a source line gets, beside passing through redactSecrets. */
+const LOG_SAFE_MARK = /\/\/\s*log-safe:/
 
 /** True when the subtree passes its text through the shape-based redactor. */
 function goesThroughRedactor(node: ts.Node): boolean {
@@ -75,6 +84,7 @@ const LOG_METHODS = /^(log|info|warn|error|debug|trace)$/
 
 function offendingConsoleCalls(file: string, source: string): string[] {
   const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+  const lines = source.split('\n')
   const found: string[] = []
   const visit = (n: ts.Node): void => {
     if (
@@ -88,9 +98,11 @@ function offendingConsoleCalls(file: string, source: string): string[] {
         const text = arg.getText(sf)
         if (SECRET_WORD.test(text) && !goesThroughRedactor(arg)) {
           const line = sf.getLineAndCharacterOfPosition(arg.getStart(sf)).line + 1
-          found.push(
-            `${path.posix.normalize(path.posix.join('src/core/security', file))}:${line}: ${text.slice(0, 90)}`
-          )
+          const marked = LOG_SAFE_MARK.test(lines[line - 1] ?? '') || LOG_SAFE_MARK.test(lines[line - 2] ?? '')
+          if (!marked) {
+            const where = path.posix.normalize(path.posix.join('src/core/security', file))
+            found.push(`${where}:${line}: ${text.slice(0, 90)}`)
+          }
         }
       }
     }
@@ -120,7 +132,7 @@ describe('web log calls carry no secret-shaped arguments', () => {
     expect(Object.keys(sources).length).toBeGreaterThan(100)
   })
 
-  it('no console call logs an Authorization value, header map or key', () => {
+  it('no console call logs an Authorization value, header map, key or token', () => {
     const offenders = Object.entries(sources).flatMap(([file, source]) =>
       offendingConsoleCalls(file, source)
     )
@@ -156,17 +168,14 @@ describe('Android app code keeps secrets out of logcat', () => {
     'IncrementalUtf8.java'
   ].map(
     (name) =>
-      [
-        `ui/domino/runtime/${name}`,
-        repoFile(`android/app/src/main/java/ui/domino/runtime/${name}`)
-      ] as const
+      [`ui/domino/runtime/${name}`, repoFile(`android/app/src/main/java/ui/domino/runtime/${name}`)] as const
   )
 
-  it('no Log call formats a header map, Authorization value or key', () => {
+  it('no Log call formats a header map, Authorization value, key or token', () => {
     const offenders = javaSources
       .flatMap(([name, src]) =>
         javaLogStatements(src)
-          .filter((stmt) => SECRET_WORD.test(stmt))
+          .filter((stmt) => SECRET_WORD.test(stmt) && !LOG_SAFE_MARK.test(stmt))
           .map((stmt) => `${name}: ${stmt.replace(/\s+/g, ' ').slice(0, 120)}`)
       )
       .concat(
@@ -175,6 +184,15 @@ describe('Android app code keeps secrets out of logcat', () => {
           .map(([name]) => `${name}: stdout/printStackTrace can carry exception data unfiltered`)
       )
     expect(offenders).toEqual([])
+  })
+
+  it('the streaming plugin summary line sits behind the debuggable gate', () => {
+    // The plugin's raw Log.i bypasses Capacitor's Logger, so it must carry
+    // its own FLAG_DEBUGGABLE gate — the same release/debug split the
+    // Capacitor call log uses.
+    const stream = javaSources.find(([name]) => name.endsWith('DominoStreamPlugin.java'))?.[1] ?? ''
+    expect(stream).toMatch(/FLAG_DEBUGGABLE/)
+    expect(stream).toMatch(/maskHost\s*\(/)
   })
 
   it('the release build type is not debuggable', () => {

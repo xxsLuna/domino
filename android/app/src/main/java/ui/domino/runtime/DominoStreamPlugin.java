@@ -1,5 +1,6 @@
 package ui.domino.runtime;
 
+import android.content.pm.ApplicationInfo;
 import android.util.Log;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -54,7 +55,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * scheme is re-checked and a redirect that leaves the request's host is
  * refused, so a 3xx cannot smuggle the stream to an unvalidated target.
  * Nothing logs headers or bodies: the one summary line per stream carries
- * host, status, chunk count, first-chunk ms and cancel facts only.
+ * host (LAN addresses masked to {@code lan-host}), status, chunk count,
+ * first-chunk ms and cancel facts, and only on debuggable builds — a release
+ * APK writes nothing to logcat.
  */
 @CapacitorPlugin(name = "DominoStream")
 public class DominoStreamPlugin extends Plugin {
@@ -350,11 +353,22 @@ public class DominoStreamPlugin extends Plugin {
         notifyListeners("chunk", chunk);
     }
 
-    /** The one log line per stream — diagnostics a device run can read, nothing else. */
+    /**
+     * The one log line per stream — diagnostics a device run can read, nothing
+     * else, and only on debuggable builds: a release APK must leave no trace
+     * of the session in logcat, and this line's host can map the user's LAN
+     * when the provider is a box at home. The debuggable test mirrors what
+     * Capacitor's own call log keys on (FLAG_DEBUGGABLE), so the same build
+     * gate covers both. A private or loopback host is masked to a fixed
+     * label; a public provider host is safe to name.
+     */
     private void summary(String id, StreamState state) {
+        if ((getContext().getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0) {
+            return;
+        }
         Log.i(
             TAG,
-            "stream host=" + state.host +
+            "stream host=" + maskHost(state.host) +
             " status=" + state.status +
             " chunks=" + state.chunks +
             " firstChunkMs=" + state.firstChunkMs +
@@ -362,6 +376,42 @@ public class DominoStreamPlugin extends Plugin {
             " survivedClose=" + (state.survivedClose ? 1 : 0) +
             " capped=" + (state.capped ? 1 : 0)
         );
+    }
+
+    /**
+     * LAN form of a host for the log: RFC1918, loopback, link-local, ULA and
+     * local names collapse to {@code lan-host}; anything public (and the
+     * unknown-host "?") passes through. The ranges match the JS policy module
+     * (src/core/net/external.ts) — same rules, enforced on both sides.
+     */
+    private static String maskHost(String host) {
+        if (host == null || host.isEmpty() || host.equals("?")) {
+            return "?";
+        }
+        String h = host.toLowerCase();
+        int close = h.indexOf(']');
+        if (close >= 0) {
+            // Bracketed IPv6: drop any :port that follows the closing bracket.
+            if (close + 1 < h.length() && h.charAt(close + 1) == ':') {
+                h = h.substring(0, close + 1);
+            }
+            h = h.replaceAll("^\\[|\\]$", "");
+        } else {
+            int port = h.lastIndexOf(':');
+            if (port > 0 && h.indexOf(':') == port) {
+                h = h.substring(0, port); // one IPv4 :port suffix
+            }
+        }
+        boolean ipv6 = h.indexOf(':') > 0;
+        if (h.equals("localhost") || h.endsWith(".localhost") || h.endsWith(".local")
+            || h.equals("internal") || h.endsWith(".internal")
+            || h.startsWith("10.") || h.startsWith("127.") || h.startsWith("169.254.")
+            || h.startsWith("192.168.")
+            || (ipv6 && (h.startsWith("fc") || h.startsWith("fd") || h.equals("::1")))
+            || h.matches("^172\\.(1[6-9]|2\\d|3[01])\\..*")) {
+            return "lan-host";
+        }
+        return host;
     }
 
     /** A capped slice of the error body, or an empty string; the detail, not the spool. */

@@ -98,8 +98,10 @@ jobs:
           if-no-files-found: ignore
 
   # Android: the web build in the Capacitor shell. Signed with the release key
-  # from repository secrets when configured; otherwise a debug-signed APK
-  # (installable, but each new key requires uninstalling the previous build).
+  # from repository secrets — required: without signing the job builds the
+  # debug APK (device testing only, its own artifact) and fails, because a
+  # debuggable APK logs the request's Authorization header and must never be
+  # published as a release asset.
   android:
     needs: test
     runs-on: ubuntu-latest
@@ -128,7 +130,7 @@ jobs:
           DOMINO_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           VERSION=$(node -p "require('./package.json').version")
-          mkdir -p release
+          mkdir -p release release-debug
           cd android
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
@@ -136,6 +138,12 @@ jobs:
             ./gradlew --no-daemon assembleRelease
             ls -l app/build/outputs/apk/release/
             APK=app/build/outputs/apk/release/app-release.apk
+            # A debug APK wearing a release name leaked every user's key: a
+            # debuggable build turns on Capacitor's call log, which prints
+            # each request's Authorization header into logcat. The packaged
+            # APK must genuinely be a release build — flag-wise, whatever
+            # the gradle variant did — before it earns the release name.
+            bash ../scripts/assert-apk-not-debuggable.sh "$APK"
             APKSIGNER="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner"
             if ! CERTS=$("$APKSIGNER" verify --print-certs "$APK" 2>&1); then
               echo "$CERTS"
@@ -150,17 +158,30 @@ jobs:
               echo "::error::release APK is not signed with the domino release key"
               exit 1
             fi
+            cp "$APK" "../release/domino-ui-$VERSION-android.apk"
           else
-            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set; publishing a debug-signed APK"
+            # The old fallback published a debug APK under the release name.
+            # Refuse instead: this job fails, so the release job (needs:
+            # android) cannot run and the release glob cannot pick the debug
+            # APK up. The debug build stays available for device testing as
+            # its own artifact, named so nobody mistakes it for a release.
             ./gradlew --no-daemon assembleDebug
-            APK=app/build/outputs/apk/debug/app-debug.apk
+            cp app/build/outputs/apk/debug/app-debug.apk "../release-debug/domino-ui-$VERSION-android-debug.apk"
+            echo "::error::release signing is not configured (ANDROID_KEYSTORE_BASE64 missing): a debug APK logs the Authorization header, so it is never a release asset. The debug build is uploaded as domino-android-debug for device testing."
+            exit 1
           fi
-          cp "$APK" "../release/domino-ui-$VERSION-android.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: domino-android
           path: release/*.apk
           if-no-files-found: error
+      - name: Upload debug build for device testing
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: domino-android-debug
+          path: release-debug/*.apk
+          if-no-files-found: ignore
 
   # Publish the installers as a GitHub Release, one per package.json version.
   # A version that already has a release is left untouched — bump the version

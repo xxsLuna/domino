@@ -1,4 +1,4 @@
-import { remoteTargetError } from '@core/net/external'
+import { logSafeHost, remoteTargetError } from '@core/net/external'
 import type { StreamHandle, StreamHead, StreamTransport } from '@core/net'
 
 /**
@@ -80,7 +80,7 @@ function newStreamId(): string {
 /** The device-readable trace line: Capacitor forwards console to logcat. */
 function reportMetrics(m: StreamMetrics): void {
   console.info(
-    `[domino-stream] host=${m.host} status=${m.status} chunks=${m.chunks} firstChunkMs=${
+    `[domino-stream] host=${logSafeHost(m.host)} status=${m.status} chunks=${m.chunks} firstChunkMs=${
       m.firstChunkMs ?? '-'
     } cancelled=${m.cancelled ? 1 : 0} survivedClose=${m.survivedClose ? 1 : 0} blocked=${
       m.blocked ? 1 : 0
