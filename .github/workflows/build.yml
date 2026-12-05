@@ -24,6 +24,13 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm test
+      # Automated negative proofs for the release gates (scripts/fixtures +
+      # stubbed apksigner, no device). ubuntu-latest ships the Android SDK,
+      # so SELFTEST_REQUIRE_SDK makes a missing aapt a hard failure here.
+      - name: Gates self-test
+        env:
+          SELFTEST_REQUIRE_SDK: 1
+        run: bash scripts/gates-selftest.sh
 
   build:
     needs: test
@@ -133,16 +140,6 @@ jobs:
           mkdir -p release release-debug
           cd android
           if [ -n "$KEYSTORE_BASE64" ]; then
-            # Read the expected digest via :- so an unset value fails here,
-            # with this message, instead of the shell dying on an unbound
-            # variable (or comparing against an empty string that an empty
-            # digest would match vacuously). The value is a public
-            # certificate SHA-256 digest, not a secret — safe inline as is.
-            EXPECTED_CERT="${ANDROID_CERT_SHA256:-}"
-            if [ -z "$EXPECTED_CERT" ]; then
-              echo "::error::ANDROID_CERT_SHA256 is not set — cannot verify the release signing certificate"
-              exit 1
-            fi
             echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
             export DOMINO_KEYSTORE="$RUNNER_TEMP/release.keystore"
             ./gradlew --no-daemon assembleRelease
@@ -154,20 +151,13 @@ jobs:
             # APK must genuinely be a release build — flag-wise, whatever
             # the gradle variant did — before it earns the release name.
             bash ../scripts/assert-apk-not-debuggable.sh "$APK"
-            APKSIGNER="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner"
-            if ! CERTS=$("$APKSIGNER" verify --print-certs "$APK" 2>&1); then
-              echo "$CERTS"
-              echo "::error::apksigner could not verify the release APK"
-              exit 1
-            fi
-            echo "$CERTS"
-            # "Signer #1 certificate SHA-256 digest: …" or "V2 Signer: certificate SHA-256 digest: …"
-            DIGEST=$(echo "$CERTS" | grep -m1 -oE 'certificate SHA-256 digest: [0-9a-f]+' | awk '{print $NF}')
-            echo "APK signing certificate SHA-256: $DIGEST"
-            if [ "$DIGEST" != "$EXPECTED_CERT" ]; then
-              echo "::error::release APK is not signed with the domino release key"
-              exit 1
-            fi
+            # Signing gate: ANDROID_CERT_SHA256 (public certificate digest,
+            # safe inline as a job env — a real secret would get masked
+            # everywhere) must match the APK's signing certificate. The
+            # script exits 2 when the variable is unset (clear ::error,
+            # never an unbound-variable death) and 1 when apksigner fails,
+            # the digest cannot be extracted, or it mismatches.
+            bash ../scripts/assert-apk-signed-by.sh "$APK"
             cp "$APK" "../release/domino-ui-$VERSION-android.apk"
           else
             # The old fallback published a debug APK under the release name.
