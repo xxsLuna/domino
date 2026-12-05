@@ -157,8 +157,9 @@ describe('streamView under id churn', () => {
     expect(mispaired(keep, current)).toBe(0)
     expect(page(keep.spec).layout.map((n) => n.id)).toEqual(['h1', 't1', 's1', 'b2'])
     // Insertion at the top while every surviving id churns: still zero
-    // mispairings — the churned header takes the header's slot, the new
-    // banner only appends (today's behaviour, nothing wedged in between).
+    // mispairings — the Banner where the header sat breaks the name sequence,
+    // so nothing pairs and the whole incoming page only appends. Blocks show
+    // twice until landing, because a wrong pairing is worse than a duplicate.
     const churn = streamView(
       current,
       spec('leads', [
@@ -172,24 +173,92 @@ describe('streamView under id churn', () => {
       'PageHeader',
       'Table',
       'StatCard',
-      'Banner'
+      'Banner',
+      'PageHeader',
+      'Table'
     ])
-    expect(page(churn.spec).layout.map((n) => n.id)).toEqual(['h2', 't1', 's1', 'b2'])
+    expect(page(churn.spec).layout.map((n) => n.id)).toEqual(['h1', 't1', 's1', 'b2', 'h2', 't2'])
+    expect(churn.pending?.id).toBe('t2') // the appended tail still streams
   })
 
-  it('an ambiguous same-name shape falls back to keeping the old and appending the new', () => {
+  it('a full churn of a repeated name never grows the visible page', () => {
+    // A card grid re-rendered with every id rewritten: eight same-name cards.
+    // The old strict same-count guard made each arriving card look brand-new
+    // while the stream carried fewer copies than the page held, so the grid
+    // showed 9, 10 … 15 cards for a whole turn. At no stage may the visible
+    // count exceed the old one now.
+    const cards = (p: string, upto: number): CardNode[] =>
+      Array.from({ length: upto }, (_, i) => cn('LeadCard', `${p}${i}`, i))
+    const before = spec('leads', cards('o', 8))
+    for (let upto = 1; upto <= 8; upto++) {
+      const v = streamView(before, spec('leads', cards('n', upto)))
+      expect(page(v.spec).layout).toHaveLength(8)
+      expect(mispaired(v, before)).toBe(0)
+      expect(v.pending).toBeUndefined() // the old version stays visible until landing
+      expect(v.hidden).toBeUndefined()
+    }
+    // Every arrived card sits in its own old slot; only the one still
+    // streaming shows its current version until the final landing.
+    const v = streamView(before, spec('leads', cards('n', 8)))
+    expect(page(v.spec).layout.map((n) => n.id)).toEqual([
+      'n0',
+      'n1',
+      'n2',
+      'n3',
+      'n4',
+      'n5',
+      'n6',
+      'o7'
+    ])
+  })
+
+  it('a churned block whose placement differs refuses the pairing', () => {
+    // A block inserted at the very top reflows the surviving cards' grids by
+    // one row. Index matching would then pair every card with the wrong old
+    // slot, so disagreeing grids refuse the pairing and the cards append
+    // instead — an inserted block cannot shift the pairing.
+    const before = spec(
+      'leads',
+      [0, 1, 2].map((i) => cn('LeadCard', `o${i}`, i))
+    )
+    const shifted = spec(
+      'leads',
+      [0, 1, 2].map((i) => ({
+        ...cn('LeadCard', `n${i}`, i),
+        grid: { x: 0, y: i + 1, w: 12, h: 1 }
+      }))
+    )
+    const v = streamView(before, shifted)
+    expect(page(v.spec).layout.map((n) => n.id)).toEqual(['o0', 'o1', 'o2', 'n0', 'n1', 'n2'])
+    expect(mispaired(v, before)).toBe(0)
+    expect(v.pending?.id).toBe('n2')
+    // A grid-less node may not take a grid-bearing slot either: placement
+    // conditions skip only when neither side has a grid, so this stream is
+    // refused and waits, hidden, for its own position to arrive.
+    const bare = streamView(before, spec('leads', [{ name: 'LeadCard', id: 'n0' }]))
+    expect(page(bare.spec).layout.map((n) => n.id)).toEqual(['o0', 'o1', 'o2'])
+    expect(bare.hidden?.id).toBe('n0')
+  })
+
+  it('a same-name sequence beyond a prefix keeps the old and appends the new', () => {
     const twin = spec('leads', [cn('StatCard', 's1', 1), cn('StatCard', 's2', 2)])
-    // Same name, more copies: index-within-name has nothing safe to pair.
+    // Same name, more copies: the stream is LONGER than the page, so it is no
+    // prefix and nothing pairs — the whole stream appends beside its old
+    // selves (duplicates acceptable, mispairings not), placeholder on the tail.
     const more = streamView(
       twin,
       spec('leads', [cn('StatCard', 'x1', 1), cn('StatCard', 'x2', 2), cn('StatCard', 'x3', 3)])
     )
     expect(page(more.spec).layout.map((n) => n.id)).toEqual(['s1', 's2', 'x1', 'x2', 'x3'])
     expect(more.pending?.id).toBe('x3')
-    // Same name, fewer copies streamed so far — counts still disagree.
+    // Same name, fewer copies streamed so far: a streaming PREFIX aligns, so
+    // this copy already holds the first slot's position — and while it
+    // streams, the old self stays visible. The strict same-count guard used to
+    // append it here beside its old self; that doubling is what this replaces.
     const few = streamView(twin, spec('leads', [cn('StatCard', 'x1', 1)]))
-    expect(page(few.spec).layout.map((n) => n.id)).toEqual(['s1', 's2', 'x1'])
-    expect(few.pending?.id).toBe('x1')
+    expect(page(few.spec).layout.map((n) => n.id)).toEqual(['s1', 's2'])
+    expect(few.pending).toBeUndefined()
+    expect(few.hidden).toBeUndefined()
     // Counts agree but an id match already claimed the only candidate slot.
     const crossed = streamView(
       twin,
@@ -204,7 +273,9 @@ describe('streamView under id churn', () => {
     expect(log).not.toHaveBeenCalled()
     streamView(current, stage(2))
     expect(log).toHaveBeenCalledTimes(1) // ids counted, not layout length
-    expect(log).toHaveBeenCalledWith('[domino-churn] page=leads incomingIds=2 prevIds=3')
+    expect(log).toHaveBeenCalledWith(
+      '[domino-churn] page=leads incomingIds=2 prevIds=3 reorder=0 reorder_undetectable=1'
+    )
     log.mockClear()
     // Later previews of the same episode stay quiet: per-preview filled a
     // logcat ring buffer and the count would not be one line per turn.
@@ -218,6 +289,54 @@ describe('streamView under id churn', () => {
     // …and a stream that has not carried two ids yet is never a churn signal.
     streamView(current, stage(1))
     expect(log).not.toHaveBeenCalled()
+  })
+
+  it('flags a reorder in the probe line', () => {
+    // Same blocks in the other order, churned ids: the matched slot carries
+    // another old slot's text — whitespace normalised, case and digits kept
+    // — so content moved. Text only: a slot whose nodes carry no props.text
+    // has nothing to compare, is excluded, and feeds reorder_undetectable,
+    // keeping the number a lower bound. No text ever reaches the log.
+    const pair = spec('leads', [
+      cn('LeadCard', 'o1', 0, { text: 'A' }),
+      cn('LeadCard', 'o2', 1, { text: 'B  two' })
+    ])
+    streamView(pair, spec('leads', [cn('LeadCard', 'o1', 0, { text: 'A' })])) // re-arm the probe
+    streamView(
+      pair,
+      spec('leads', [
+        cn('LeadCard', 'n1', 0, { text: ' B\n\ttwo ' }),
+        cn('LeadCard', 'n2', 1, { text: 'A' })
+      ])
+    )
+    expect(log).toHaveBeenCalledTimes(1)
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('reorder=1 reorder_undetectable=0'))
+    // A churn that rewrites ids and values finds no text match elsewhere:
+    // no reorder, and its text-less slots count as undetectable.
+    streamView(current, spec('leads', [cn('PageHeader', 'h1', 0)])) // re-arm
+    log.mockClear()
+    streamView(current, stage(3))
+    expect(log).toHaveBeenCalledTimes(1)
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('reorder=0 reorder_undetectable=2'))
+  })
+
+  it('re-reports a churn episode that outlives the two-second throttle', () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000)
+    try {
+      // A normal update first, so an earlier test's episode cannot mask this one.
+      streamView(current, spec('leads', [cn('PageHeader', 'h1', 0)]))
+      streamView(current, stage(2)) // the episode opens at t=1s: one line…
+      expect(log).toHaveBeenCalledTimes(1)
+      streamView(current, stage(3)) // …and previews inside the throttle stay quiet
+      expect(log).toHaveBeenCalledTimes(1)
+      now.mockReturnValue(3_000) // a turn longer than the throttle…
+      streamView(current, stage(3)) // …lets the still-open churn report again,
+      expect(log).toHaveBeenCalledTimes(2)
+      streamView(current, stage(3)) // once per window, not once per preview.
+      expect(log).toHaveBeenCalledTimes(2)
+    } finally {
+      now.mockRestore()
+    }
   })
 })
 

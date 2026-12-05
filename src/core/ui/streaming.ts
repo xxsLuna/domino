@@ -44,12 +44,16 @@ export function changedNodeIds(base: UiSpec, next: UiSpec): Set<string> {
 }
 
 /**
- * Dev-only churn-probe state: the pages currently inside a churn episode.
- * Module-level so the probe prints one line per episode per page, not one
- * per 80 ms preview (per-preview filled the phone's logcat ring buffer and
- * destroyed the evidence it collects). Never read by anything that renders.
+ * Dev-only churn-probe state: when each page inside a churn episode last saw
+ * a probe line. Module-level so the probe prints one line per turn per page,
+ * not one per 80 ms preview (per-preview filled the phone's logcat ring
+ * buffer and destroyed the evidence it collects); an overlapping (normal)
+ * preview re-arms the page, and a still-open episode may report again only
+ * past the 2 s throttle — two turns of churn need not be split by a normal
+ * preview. Never read by anything that renders.
  */
-const churnEpisodes = new Set<string>()
+const churnEpisodes = new Map<string, number>()
+const CHURN_PROBE_THROTTLE_MS = 2000
 
 export function streamView(current: UiSpec | null, preview: UiSpec): StreamView {
   const next = pageOf(preview)
@@ -72,34 +76,25 @@ export function streamView(current: UiSpec | null, preview: UiSpec): StreamView 
   const arrived = new Map<string, CardNode>()
   for (const n of next.layout) if (n.id && n !== last) arrived.set(n.id, n)
 
-  // Dev-only churn probe: a same-page stream whose ids share nothing with the
-  // current page is id churn — the shape that used to duplicate blocks
-  // mid-turn. One line per churn episode per page, counted in ids and not
-  // layout length, so a device session can grep one line per turn; any
-  // overlapping (normal) preview re-arms the probe for the next episode.
-  if (import.meta.env.DEV) {
-    const ids = next.layout.map((n) => n.id).filter((id): id is string => id !== undefined)
-    const churn = ids.length >= 2 && !ids.some((id) => known.has(id))
-    if (!churn) churnEpisodes.delete(preview.page)
-    else if (!churnEpisodes.has(preview.page)) {
-      churnEpisodes.add(preview.page)
-      console.log(
-        `[domino-churn] page=${preview.page} incomingIds=${ids.length} prevIds=${prev.layout.filter((n) => n.id !== undefined).length}`
-      )
-    }
-  }
-
   // Id churn fallback: a re-render may rewrite node ids, and id-only matching
   // would then treat the new node as brand-new and append it beside its old
-  // self — the page briefly shows the header twice. An incoming node whose id
-  // is not on the current page takes over the slot of the old node with the
-  // SAME NAME at the SAME index-within-name, but only while both layouts hold
-  // that name equally often and an id match has not already claimed the slot.
-  // Duplicate names with mismatched counts, or any other reshaping, fall back
-  // to keeping the old node and appending the new: a block that lands late
-  // beats a block that lands wrong. (Id-keyed side effects — the action cache
-  // in core/runtime/turn.ts, learned links, press marks, the edit highlight —
-  // stay stale across a churn; tracked separately.)
+  // self — a card grid would briefly double. Duplicates are acceptable,
+  // mispairings are not, so the loose match is admitted only where the shape
+  // leaves no room for one: under FULL churn (no incoming id exists on the
+  // page) AND only while the incoming NAME SEQUENCE is a PREFIX of the page's
+  // — same name, same order, at every incoming position. Then the k-th
+  // incoming node of a name takes the k-th old node of that name; a stream
+  // still arriving is exactly a truncated prefix, so a re-rendered page pairs
+  // while it streams. Any other shape — a block inserted at the top, an
+  // insertion in the middle, a reorder, a stream longer than the page —
+  // appends, as it did before. Partial churn (at least one id matches) keeps
+  // the strict same-count guard: the page is being updated, not rewritten,
+  // and a count mismatch means a real reshape. Either rule also demands the
+  // same placement — both sides carrying a grid must agree on it, and a node
+  // with a grid never takes a grid-less slot or the other way round.
+  // (Id-keyed side effects — the action cache in core/runtime/turn.ts,
+  // learned links, press marks, the edit highlight — stay stale across a
+  // churn; tracked separately.)
   const slots = new Map<string, number[]>() // prev slots per name, in order
   prev.layout.forEach((n, i) => {
     const at = slots.get(n.name)
@@ -110,8 +105,18 @@ export function streamView(current: UiSpec | null, preview: UiSpec): StreamView 
   prev.layout.forEach((n, i) => {
     if (n.id && next.layout.some((m) => m.id === n.id)) taken.add(i)
   })
+  const fullChurn = !next.layout.some((n) => n.id !== undefined && known.has(n.id))
+  const aligned = next.layout.every((n, i) => prev.layout[i]?.name === n.name)
   const nextCount = new Map<string, number>()
   for (const n of next.layout) nextCount.set(n.name, (nextCount.get(n.name) ?? 0) + 1)
+  // A churned node may only take a slot that sits where it will sit: agreeing
+  // grids (or neither side having one) is what tells a churned re-render from
+  // a shifted or inserted page.
+  const keepsPlacement = (n: CardNode, slot: number): boolean => {
+    const [mine, old] = [n.grid, prev.layout[slot].grid]
+    if (!mine || !old) return !mine && !old
+    return mine.x === old.x && mine.y === old.y && mine.w === old.w && mine.h === old.h
+  }
   const replaced = new Map<number, CardNode>()
   const fresh: CardNode[] = []
   const seen = new Map<string, number>()
@@ -120,11 +125,56 @@ export function streamView(current: UiSpec | null, preview: UiSpec): StreamView 
     seen.set(n.name, k + 1)
     if (n.id && known.has(n.id)) continue // id match: placed where its old self sits
     const at = slots.get(n.name)
-    const slot = at && at.length === nextCount.get(n.name) && k < at.length ? at[k] : undefined
-    if (slot === undefined || taken.has(slot)) fresh.push(n)
+    const count = nextCount.get(n.name) ?? 0
+    const mayPair = fullChurn ? aligned : count === at?.length
+    const slot = at && k < at.length && mayPair ? at[k] : undefined
+    if (slot === undefined || taken.has(slot) || !keepsPlacement(n, slot)) fresh.push(n)
     else if (n !== last) replaced.set(slot, n)
     // a streaming name match keeps showing its current version: never blank
     // an old node before the final landing, even when it is already paired.
+  }
+
+  // Dev-only churn probe: a same-page stream whose ids share nothing with the
+  // current page is id churn — the shape that used to duplicate blocks
+  // mid-turn. One line per churn episode per page (counted in ids, not in
+  // layout length), so a device session can grep one line per turn: an
+  // overlapping (normal) preview re-arms the probe for the next episode, and
+  // an episode that outlives the 2 s throttle reports again — a back-to-back
+  // second turn would otherwise go unseen in the log. It sits after the slot
+  // matching so the line can carry the reorder proxy: a name-fallback match
+  // whose props.text (whitespace-normalised, case and digits kept) equals
+  // ANOTHER old slot's text and differs from its own is content that moved
+  // between slots — reorder=1, boolean, however many slots match. Slots with
+  // no text to compare on either side (images, charts) cannot speak: they are
+  // excluded and counted as reorder_undetectable, which is why the number is
+  // a lower bound and never proof that reorders are rare. Text and content
+  // itself never reach the log — only booleans and counts.
+  if (import.meta.env.DEV) {
+    const ids = next.layout.map((n) => n.id).filter((id): id is string => id !== undefined)
+    const churn = ids.length >= 2 && fullChurn
+    if (!churn) churnEpisodes.delete(preview.page)
+    else {
+      const lastLine = churnEpisodes.get(preview.page)
+      const now = Date.now()
+      if (lastLine === undefined || now - lastLine >= CHURN_PROBE_THROTTLE_MS) {
+        churnEpisodes.set(preview.page, now)
+        const textOf = (n: CardNode): string | undefined => {
+          const t = n.props?.text
+          return typeof t === 'string' ? t.replace(/\s+/g, ' ').trim() : undefined
+        }
+        const oldTexts = prev.layout.map(textOf)
+        let reorder = false
+        let undetectable = 0
+        for (const [slot, n] of replaced) {
+          const [mine, own] = [textOf(n), oldTexts[slot]]
+          if (mine === undefined || own === undefined) undetectable++
+          else if (mine !== own && oldTexts.some((t, i) => i !== slot && t === mine)) reorder = true
+        }
+        console.log(
+          `[domino-churn] page=${preview.page} incomingIds=${ids.length} prevIds=${prev.layout.filter((n) => n.id !== undefined).length} reorder=${reorder ? 1 : 0} reorder_undetectable=${undetectable}`
+        )
+      }
+    }
   }
 
   // A name fallback never overrides an id match: the id match wins.
