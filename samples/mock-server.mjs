@@ -7,6 +7,8 @@
  *   POST /v1/chat/completions→ OpenAI-style SSE that emits render_ui /
  *                              call_api tool calls based on the conversation
  *   GET  /app.domino         → the ExampleCRM definition wired to this server
+ *   GET  /perf.domino        → PerfGrid: the 200-row field-performance fixture
+ *   GET  /perf-rows          → 200 table rows (the fixture's [data] source)
  *
  * Run: node samples/mock-server.mjs   (port 8787, or PORT=…)
  */
@@ -37,6 +39,175 @@ const MEMOS = [
   { id: '902', title: 'Retro: shipping week', body: 'Detail pages read the selection.' },
   { id: '903', title: 'Backlog grooming', body: 'Pick next quarter bets.' }
 ]
+
+// PerfGrid (GET /perf.domino): the field-performance fixture — one state-bound
+// Input and one Form over a 200-row table. The whole app rides the [screens]
+// embed, so opening it costs zero LLM calls; the table reads a [data] source,
+// so a poll can refresh it under a focused field. `sync` carries the fetch
+// count: a changed cell proves a refresh landed. `?poll=Ns` sets the cadence.
+const PERF_ROWS = Array.from({ length: 200 }, (_, i) => [
+  `Row ${i + 1}`,
+  i % 3 === 0 ? 'Priority' : 'Regular',
+  `item-${String(i + 1).padStart(3, '0')}`,
+  // Baked cells stay static in the grid page's baked table; the [data]
+  // answer rewrites row 1 below, so only a live table can ever show sync>0.
+  'baked',
+  `$${(i * 17) % 997}`
+])
+
+/** Fetch counter: each /perf-rows answer stamps `sync <n>` into row 1. */
+let perfFetches = 0
+const perfRowsBody = () => ({
+  records: PERF_ROWS.map((r, i) => (i === 0 ? [r[0], r[1], r[2], `sync ${perfFetches}`, r[4]] : r))
+})
+
+/* The embed must carry the fingerprint of the definition it ships in
+ * (src/core/domino/fingerprint.ts) — mirror it so the embed is adopted
+ * instead of judged stale. Same structure, same stableStringify, same cyrb53. */
+const stableStr = (value) => {
+  if (Array.isArray(value)) return `[${value.map(stableStr).join(',')}]`
+  if (value && typeof value === 'object')
+    return `{${Object.keys(value)
+      .filter((k) => value[k] !== undefined)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${stableStr(value[k])}`)
+      .join(',')}}`
+  return JSON.stringify(value ?? null)
+}
+function cyrb53(text) {
+  let h1 = 0xdeadbeef
+  let h2 = 0x41c6ce57
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i)
+    h1 = Math.imul(h1 ^ ch, 2654435761)
+    h2 = Math.imul(h2 ^ ch, 1597334677)
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)
+}
+
+/** The [screens] `def` line: the fingerprint of the definition served below. */
+function perfDef(baseUrl, allow, dataRows) {
+  const structure = {
+    home: 'grid',
+    auth: {
+      required: false,
+      loginEndpoint: null,
+      tokenKey: 'access_token',
+      skipIfLoggedIn: true
+    },
+    api: { baseUrl, allow: [...allow].sort() },
+    data: dataRows,
+    actions: [],
+    pages: [],
+    guide: ''
+  }
+  return `d1-${cyrb53(stableStr(structure))}`
+}
+
+const perfSpec = (page = 'grid', alertMessage) => ({
+  version: 1,
+  page,
+  state: { note: '' },
+  nav: [
+    { id: 'grid', label: 'Grid' },
+    { id: 'form', label: 'Form' }
+  ],
+  pages: [
+    {
+      id: 'grid',
+      name: 'Grid',
+      layout: [
+        {
+          name: 'PageHeader',
+          id: 'grid-header',
+          grid: { x: 0, y: 0, w: 12, h: 1 },
+          props: { title: 'PerfGrid', description: 'One field over a 200-row table' },
+          children: []
+        },
+        {
+          name: 'Input',
+          id: 'f-note',
+          grid: { x: 0, y: 1, w: 6, h: 1 },
+          props: { label: 'Note', name: 'note', value: { $state: 'note' }, placeholder: 'Type here…' },
+          children: []
+        },
+        {
+          // Live echo of the state key: every node bound to the key follows
+          // the field as the runtime applies the write (no model turn).
+          name: 'Paragraph',
+          id: 'note-echo',
+          grid: { x: 6, y: 1, w: 6, h: 1 },
+          props: { text: { $state: 'note' } },
+          children: []
+        },
+        {
+          // QA-shaped table: the rows are baked into the spec's props (that
+          // is how a model-rendered page ships its data), so every keystroke
+          // re-visits all 200 rows while the screen re-resolves its bindings.
+          name: 'Table',
+          id: 'grid-table',
+          grid: { x: 0, y: 2, w: 12, h: 8 },
+          props: {
+            title: 'All rows',
+            columns: ['Name', 'Kind', 'Ref', 'Sync', 'Value'],
+            rows: PERF_ROWS
+          },
+          children: []
+        }
+      ]
+    },
+    {
+      id: 'form',
+      name: 'Form',
+      layout: [
+        {
+          name: 'PageHeader',
+          id: 'form-header',
+          grid: { x: 0, y: 0, w: 12, h: 1 },
+          props: { title: 'PerfForm' },
+          children: []
+        },
+        {
+          name: 'Form',
+          id: 'perf-form',
+          grid: { x: 2, y: 1, w: 8, h: 4 },
+          props: { title: 'Create' },
+          children: [
+            { name: 'Input', id: 'pf-name', props: { label: 'Name', name: 'name', placeholder: 'What is it?' }, children: [] },
+            { name: 'Textarea', id: 'pf-memo', props: { label: 'Memo', name: 'memo', rows: 3 }, children: [] },
+            { name: 'Button', id: 'pf-save', props: { text: 'Save', type: 'submit', variant: 'primary' }, children: [] }
+          ]
+        },
+        {
+          // The polled [data] source on screen: its `sync <n>` cell proves a
+          // refresh landed while a field is focused.
+          name: 'Table',
+          id: 'form-table',
+          grid: { x: 0, y: 5, w: 12, h: 4 },
+          props: {
+            title: 'Live rows',
+            columns: ['Name', 'Kind', 'Ref', 'Sync', 'Value'],
+            rows: { $data: 'perf.records' }
+          },
+          children: []
+        },
+        ...(alertMessage
+          ? [
+              {
+                name: 'Alert',
+                id: 'perf-echo',
+                grid: { x: 0, y: 9, w: 12, h: 1 },
+                props: { title: 'Submitted', message: alertMessage, variant: 'success' },
+                children: []
+              }
+            ]
+          : [])
+      ]
+    }
+  ]
+})
 
 const cors = {
   'access-control-allow-origin': '*',
@@ -552,6 +723,14 @@ function pickSpec(messages) {
       return leadDetailSpec(LEADS[0].name)
     }
     if (event === 'submit' && id === 'new-lead-form') return leadsSpec({ created: true })
+    // PerfGrid's form: echo the collected payload back into the rendered
+    // Alert, so the E2E can read the submit data off the screen.
+    if (event === 'submit' && id === 'perf-form') {
+      const pairs = Object.entries(data)
+        .map(([k, v]) => `${k}=${v}`)
+        .join(' ')
+      return perfSpec('form', `payload: ${pairs}`)
+    }
     if (event === 'click' && id === 'new-lead') return newLeadSpec()
     if (event === 'click' && id === 'quick-contact') return quickContactSpec()
     if (event === 'click' && (id === 'nl-cancel' || id === 'back-dashboard')) return id === 'nl-cancel' ? leadsSpec() : dashboardSpec()
@@ -812,6 +991,41 @@ const server = createServer(async (req, res) => {
   }
 
   if (url.pathname === '/memos' && req.method === 'GET') return json(res, 200, { memos: MEMOS })
+
+  // PerfGrid: the fixture definition (embedded [screens]: opening costs no
+  // LLM call) and its 200-row source. `?poll=Ns` gives the source a poll
+  // cadence; without it the source is fetched once at boot.
+  if (url.pathname === '/perf.domino' && req.method === 'GET') {
+    const origin = `http://127.0.0.1:${PORT}`
+    const poll = /^([5-9]|[1-9]\d{1,2})s?$/i.exec(url.searchParams.get('poll') ?? '')
+    const pollSec = poll ? Math.min(600, Math.max(5, Number(poll[1]))) : 0
+    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', ...cors })
+    res.end(
+      [
+        '; PerfGrid: one state-bound field over a 200-row table (perf fixture).',
+        '[meta]',
+        'name = PerfGrid',
+        'home = grid',
+        '[api]',
+        `base_url = ${origin}`,
+        'allow = /perf-rows',
+        '[ui]',
+        'theme = light',
+        '[data]',
+        `perf = GET /perf-rows${pollSec ? ` every ${pollSec}s` : ''}`,
+        '[screens]',
+        `def = ${perfDef(origin, ['/perf-rows'], [['perf', 'GET', '/perf-rows', pollSec]])}`,
+        `spec = ${JSON.stringify(perfSpec())}`,
+        ''
+      ].join('\n')
+    )
+    return
+  }
+
+  if (url.pathname === '/perf-rows' && req.method === 'GET') {
+    perfFetches++
+    return json(res, 200, perfRowsBody())
+  }
 
   const memoMatch = url.pathname.match(/^\/memos\/([\w-]+)$/)
   if (memoMatch && req.method === 'GET') {

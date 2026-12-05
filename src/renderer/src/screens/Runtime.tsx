@@ -167,8 +167,9 @@ import {
 } from '@core/session/prefs'
 import { ScreenStore, type ScreenDeps } from '@core/session/screenStore'
 import { protectDomino } from '@core/session/storageAudit'
-import { BottomNav, SideNav } from '@core/ui/AppNav'
-import { navDataKeys, resolveNavItems } from '@core/ui/nav'
+import { ScreenNav } from '@core/ui/AppNav'
+import { navDataKeys } from '@core/ui/nav'
+import { createScreenState } from '@core/ui/screenState'
 import { CardGrid, PageSkeleton } from '@core/ui/CardGrid'
 import { ErrorBoundary } from '../ErrorBoundary'
 import { changedNodeIds, streamView } from '@core/ui/streaming'
@@ -515,6 +516,19 @@ export function Runtime({
   const [editBase, setEditBase] = useState<UiSpec | null>(null)
   /** Live client-side screen state (spec.state) — applied without the model. */
   const stateRef = useRef<Record<string, unknown>>({})
+  /**
+   * The same live state, published for subscribers (the card grid, the nav).
+   * A state-keyed field write lands HERE, not in the spec's React state: one
+   * keystroke then re-renders what reads that state, not the whole screen —
+   * the toolbar, banners and modals of this component stay untouched. The
+   * ref above stays authoritative for persistence and for the next turn.
+   */
+  const [screenState] = useState(() => createScreenState())
+  /** Replace the live state and publish it. Every write to stateRef goes here. */
+  const applyScreenState = useCallback((next: Record<string, unknown>): void => {
+    stateRef.current = next
+    screenState.set(next)
+  }, [screenState])
   /** Local writes made while a turn was streaming; merged when it lands. */
   const pendingStateWrites = useRef<Record<string, unknown>>({})
   /**
@@ -1081,12 +1095,12 @@ export function Runtime({
       // values — a turn that never touched them. Writes made while the turn
       // streamed beat both: they happened after the model's snapshot.
       if (spec.state !== undefined) {
-        stateRef.current = { ...spec.state, ...pendingStateWrites.current }
+        applyScreenState({ ...spec.state, ...pendingStateWrites.current })
       }
       // selected is runtime-owned: whatever the model echoed (or dropped),
       // the record the user last opened stays addressable for [actions].
       if (selectedRef.current !== null) {
-        stateRef.current = { ...stateRef.current, selected: selectedRef.current }
+        applyScreenState({ ...stateRef.current, selected: selectedRef.current })
       }
       // A page that promised a collection and drew none (the silent
       // stats-only home) is said out loud — once per page per session:
@@ -1123,7 +1137,8 @@ export function Runtime({
       schedulePreGen,
       session,
       showSpec,
-      syncNav
+      syncNav,
+      applyScreenState
     ]
   )
 
@@ -1595,9 +1610,9 @@ export function Runtime({
         interruptTurn()
         clearEditHighlight()
       }
-      stateRef.current = { ...(snap.spec.state ?? {}) }
+      applyScreenState({ ...(snap.spec.state ?? {}) })
       if (selectedRef.current !== null) {
-        stateRef.current = { ...stateRef.current, selected: selectedRef.current }
+        applyScreenState({ ...stateRef.current, selected: selectedRef.current })
       }
       pendingStateWrites.current = {}
       // Time travel: the moment's own copies become canonical again — and
@@ -1615,7 +1630,7 @@ export function Runtime({
       syncNav()
       return true
     },
-    [clearEditHighlight, interruptTurn, isNavPage, session, showSpec, syncNav]
+    [clearEditHighlight, interruptTurn, isNavPage, session, showSpec, syncNav, applyScreenState]
   )
 
   const runTurn = useCallback(
@@ -2673,10 +2688,10 @@ export function Runtime({
         // A state key a [data] template reads can be missing from the saved
         // view (lost write, older build): fall back to the file's own default
         // — with neither, `GET {rssUrl}` is silently unready forever.
-        stateRef.current = {
+        applyScreenState({
           ...(domino.screens?.spec.state ?? {}),
           ...(view.known.state ?? {})
-        }
+        })
         pendingStateWrites.current = {}
         const restoredHistory = await session.load()
         if (cancelled) return
@@ -2719,7 +2734,7 @@ export function Runtime({
         findPage(domino.screens.spec, domino.screens.spec.page)
       ) {
         const embedded = domino.screens.spec
-        stateRef.current = { ...(embedded.state ?? {}) }
+        applyScreenState({ ...(embedded.state ?? {}) })
         pendingStateWrites.current = {}
         // Seeded as this state's start screen: a later sign-in/out or a
         // reopen without a view lands on it instead of generating again.
@@ -3015,7 +3030,7 @@ export function Runtime({
         setGraphTick((t) => t + 1)
         void savePageGraph(storage, domino.id, unlearned)
       }
-      stateRef.current = {}
+      applyScreenState({})
       pendingStateWrites.current = {}
       selectedRef.current = null
       selectedRecordRef.current = null
@@ -3050,10 +3065,10 @@ export function Runtime({
         // A state key a [data] template reads can be missing from the saved
         // view (lost write, older build): fall back to the file's own default
         // — with neither, `GET {rssUrl}` is silently unready forever.
-        stateRef.current = {
+        applyScreenState({
           ...(domino.screens?.spec.state ?? {}),
           ...(view.known.state ?? {})
-        }
+        })
         const landing = resolvePageId(view.known.nav ?? [], view.known.pages, target)
         if (landing) {
           const spec = { ...view.known, page: landing }
@@ -3086,6 +3101,7 @@ export function Runtime({
       await runTurn(prompt, key)
     },
     [
+      applyScreenState,
       cancelPreGen,
       clearEditHighlight,
       domino,
@@ -3370,14 +3386,16 @@ export function Runtime({
   const applyLocalState = useCallback(
     (key: string, value: unknown): void => {
       const next = { ...stateRef.current, [key]: value }
-      stateRef.current = next
+      applyScreenState(next)
       pendingStateWrites.current[key] = value
       const cs = currentSpecRef.current
       if (cs) {
         const applied = { ...cs, state: next }
         currentSpecRef.current = applied
-        // Functional: a background page merged this same tick must survive.
-        setCurrentSpec((prev) => (prev ? { ...prev, state: next } : applied))
+        // No setCurrentSpec: the live state rides the store (above), so bound
+        // cells re-resolve from their subscription. Re-rendering the Runtime
+        // here would reconcile the whole screen — chrome, table, toolbar —
+        // on every keystroke, the exact stall that made typing feel slow.
         const known = knownRef.current ? { ...knownRef.current, state: next } : applied
         knownRef.current = known
         void screensRef.current?.saveView(loggedInRef.current, { page: applied.page, known })
@@ -3398,7 +3416,7 @@ export function Runtime({
         )
       }
     },
-    [domino.data, fetchSource]
+    [applyScreenState, domino.data, fetchSource]
   )
 
   /** A finished background build as the screen to show for an adopting tap. */
@@ -4294,7 +4312,7 @@ export function Runtime({
     void screensRef.current?.clear(loggedInRef.current)
     syncNav()
     // Live state and the rest of the surface state.
-    stateRef.current = {}
+    applyScreenState({})
     pendingStateWrites.current = {}
     navRef.current = []
     setNav([])
@@ -4333,6 +4351,7 @@ export function Runtime({
       `init::${target}::auth:${loggedInRef.current}`
     )
   }, [
+    applyScreenState,
     cancelPreGen,
     clearEditHighlight,
     clearResultToast,
@@ -4555,14 +4574,10 @@ export function Runtime({
   const pendingPage =
     navPending && knownRef.current ? (findPage(knownRef.current, pendingNav.pageId) ?? null) : null
   const rawNav = previewSpec?.nav?.length ? previewSpec.nav : nav
-  // Bound badges ({"$data": …} / {"$state": …}) follow the live snapshots and
-  // the screen state, like any bound prop — no model turn to update a count.
-  const shownState = shown?.state
-  const navItems = useMemo(
-    () => resolveNavItems(rawNav, dataSnap, shownState),
-    [rawNav, dataSnap, shownState]
-  )
-  const hasNav = navItems.length > 0
+  // Whether the nav RENDERS at all (ScreenNav resolves its badges live, from
+  // its own subscription to the data snapshots and the screen state); this
+  // only gates layout: the centered column and the FAB's bottom offset.
+  const hasNav = rawNav.length > 0
 
   // The floating action button sits above the bottom tab bar when there is one.
   useEffect(() => {
@@ -5392,6 +5407,7 @@ export function Runtime({
                     density={domino.ui.density}
                     changed={changed}
                     data={dataSnap}
+                    screenState={screenState}
                   />
                 </ErrorBoundary>
               </Modal.Body>
@@ -5401,12 +5417,21 @@ export function Runtime({
       ) : null}
 
       <div className="runtime-main">
-        {hasNav ? <SideNav items={navItems} activeId={activeNav} onSelect={handleNav} /> : null}
+        {hasNav ? (
+          <ScreenNav
+            form="side"
+            screenState={screenState}
+            nav={rawNav}
+            data={dataSnap}
+            activeId={activeNav}
+            onSelect={handleNav}
+          />
+        ) : null}
         <main
           className="runtime-body"
           ref={bodyRef}
           onScroll={onBodyScroll}
-          data-centered={navItems.length === 0 && !sheetMode ? 'true' : undefined}
+          data-centered={!hasNav && !sheetMode ? 'true' : undefined}
         >
           {/* One floating column: banners stack, never overlap (they used to
               share absolute top:0 on centered pages, so the later one painted
@@ -5542,6 +5567,7 @@ export function Runtime({
                 density={domino.ui.density}
                 changed={sheetMode ? undefined : changed}
                 data={dataSnap}
+                screenState={screenState}
               />
             </ErrorBoundary>
           ) : error ? null : (
@@ -5549,7 +5575,16 @@ export function Runtime({
           )}
         </main>
       </div>
-      {hasNav ? <BottomNav items={navItems} activeId={activeNav} onSelect={handleNav} /> : null}
+      {hasNav ? (
+        <ScreenNav
+          form="bottom"
+          screenState={screenState}
+          nav={rawNav}
+          data={dataSnap}
+          activeId={activeNav}
+          onSelect={handleNav}
+        />
+      ) : null}
       {/* Bottom-right chip: how many edit requests are queued / in flight. */}
       {editCount > 0 ? (
         <div className="edit-toast" role="status" aria-live="polite">

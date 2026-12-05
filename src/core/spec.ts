@@ -555,7 +555,17 @@ function resolveValue(v: unknown, state: Record<string, unknown>, depth = 0): un
   if (depth > MAX_VALUE_DEPTH) return v
   const key = stateBinding(v)
   if (key !== null) return state[key]
-  if (Array.isArray(v)) return v.map((x) => resolveValue(x, state, depth + 1))
+  if (Array.isArray(v)) {
+    // Copy only on change: an unbound rows array survives a state write
+    // untouched, so the node around it keeps its identity and its memo.
+    let changed = false
+    const next = v.map((x) => {
+      const y = resolveValue(x, state, depth + 1)
+      if (y !== x) changed = true
+      return y
+    })
+    return changed ? next : v
+  }
   if (isRecord(v)) {
     let replaced = false
     const out: Record<string, unknown> = {}
@@ -807,7 +817,17 @@ function resolveDataValue(v: unknown, sources: Record<string, unknown>, depth = 
   if (depth > MAX_VALUE_DEPTH) return v
   const path = dataBinding(v)
   if (path !== null) return lookupDataPath(sources, path)
-  if (Array.isArray(v)) return v.map((x) => resolveDataValue(x, sources, depth + 1))
+  if (Array.isArray(v)) {
+    // Copy only on change — the identity contract resolveStateBindings keeps:
+    // an untouched subtree survives the pass, so memos downstream survive too.
+    let changed = false
+    const next = v.map((x) => {
+      const y = resolveDataValue(x, sources, depth + 1)
+      if (y !== x) changed = true
+      return y
+    })
+    return changed ? next : v
+  }
   if (isRecord(v)) {
     let replaced = false
     const out: Record<string, unknown> = {}

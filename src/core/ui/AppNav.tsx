@@ -1,7 +1,9 @@
 import { Dropdown, Label } from '@heroui/react'
+import { useMemo } from 'react'
 import { Icon } from './icons'
 import { translate } from './i18n'
-import { navBadgeText } from './nav'
+import { navBadgeText, resolveNavItems } from './nav'
+import { useScreenState, type ScreenState } from './screenState'
 import type { NavItem } from '../spec'
 
 /**
@@ -22,6 +24,40 @@ interface AppNavProps {
 
 /** Phones fit five tabs; beyond that the last slot becomes "More". */
 const MAX_TABS = 5
+
+/**
+ * The primary nav as a live-screen-state subscriber: badges bound to
+ * `{"$state": …}` follow a state-keyed field's writes the moment the runtime
+ * publishes them — the nav and the grid subscribe directly, so a keystroke
+ * never waits for (or forces) a re-render of the Runtime around them.
+ */
+interface ScreenNavProps {
+  /** Which form factor this slot renders. */
+  form: 'side' | 'bottom'
+  screenState?: ScreenState
+  nav: readonly NavItem[] | undefined
+  data: Record<string, unknown>
+  activeId: string | null
+  onSelect: (item: NavItem) => void
+}
+
+export function ScreenNav({
+  form,
+  screenState,
+  nav,
+  data,
+  activeId,
+  onSelect
+}: ScreenNavProps): React.JSX.Element | null {
+  const state = useScreenState(screenState)
+  const items = useMemo(() => resolveNavItems(nav ?? [], data, state), [nav, data, state])
+  if (items.length === 0) return null
+  return form === 'side' ? (
+    <SideNav items={items} activeId={activeId} onSelect={onSelect} />
+  ) : (
+    <BottomNav items={items} activeId={activeId} onSelect={onSelect} />
+  )
+}
 
 export function SideNav({ items, activeId, onSelect }: AppNavProps): React.JSX.Element {
   return (

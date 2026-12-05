@@ -2,6 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { CardGrid, PageSkeleton } from './CardGrid'
+import { createScreenState, type ScreenState } from './screenState'
 import type { CardNode, UiSpec } from '../spec'
 import { setTranslator } from './i18n'
 
@@ -78,6 +79,60 @@ describe('CardGrid binding resolution', () => {
     expect(on.match(CHECKED_SWITCH)?.length).toBe(2)
     const off = html([sw('s1', 0), sw('s2', 1)], { state: { dark: false } })
     expect(off.match(CHECKED_SWITCH)).toBeNull()
+  })
+})
+
+describe('CardGrid live-state overlay', () => {
+  // The runtime applies state-keyed field writes to the store, not to the
+  // spec in props (that is what keeps a keystroke from re-rendering the whole
+  // screen). The grid subscribes and merges: what the user typed must render,
+  // and a [data] refresh arriving mid-keystroke must not revert it.
+  const storeHtml = (
+    layout: CardNode[],
+    extra: Partial<UiSpec>,
+    data: Record<string, unknown> | undefined,
+    store: ScreenState
+  ): string => {
+    const spec: UiSpec = { version: 1, page: 'p', pages: [{ id: 'p', name: 'P', layout }], ...extra }
+    return renderToStaticMarkup(
+      createElement(CardGrid, { page: spec.pages[0], spec, onEvent: () => {}, data, screenState: store })
+    )
+  }
+  const noteNodes: CardNode[] = [
+    { name: 'Input', id: 'f', grid: grid(0), props: { label: 'Note', value: { $state: 'note' } } },
+    {
+      name: 'Table',
+      id: 't',
+      grid: grid(1),
+      props: { columns: ['n'], rows: { $data: 'rows' } }
+    }
+  ]
+
+  it('the overlay rides over the spec state a stale copy of props carries', () => {
+    const store = createScreenState()
+    store.set({ note: 'typed' })
+    const out = storeHtml(noteNodes, { state: { note: 'old' } }, { rows: [] }, store)
+    expect(out).toContain('value="typed"')
+    expect(out).not.toContain('value="old"')
+  })
+
+  it('a data refresh with the overlay set keeps the typed value on screen', () => {
+    const store = createScreenState()
+    store.set({ note: 'typed' })
+    const before = storeHtml(noteNodes, { state: { note: '' } }, { rows: [{ n: 1 }] }, store)
+    // The poll lands: a NEW snapshot object, the same overlay. The bound
+    // table follows; the field the user is typing in does not move.
+    const after = storeHtml(noteNodes, { state: { note: '' } }, { rows: [{ n: 1 }, { n: 2 }] }, store)
+    expect(before).toContain('value="typed"')
+    expect(after).toContain('value="typed"')
+    expect(after).toContain('>2<')
+  })
+
+  it('overlay keys the spec never declared still resolve', () => {
+    const store = createScreenState()
+    store.set({ note: 'fresh' })
+    const out = storeHtml(noteNodes, {}, { rows: [] }, store)
+    expect(out).toContain('value="fresh"')
   })
 })
 
