@@ -20,7 +20,8 @@ export interface TurnMetricsSnapshot {
   pregenCancelled: number
   /** Live user turns attempted (each automatic press retry is one too). */
   userTurns: number
-  /** Automatic second attempts of a failed press (the press-retry budget). */
+  /** Automatic second attempts of a failed user-started turn — press, rebuild,
+   *  edit or boot alike (the retry budget). */
   pressRetries: number
   /** Presses answered instantly: a cache hit, a stored screen or a known-page switch. */
   pressAnsweredCache: number

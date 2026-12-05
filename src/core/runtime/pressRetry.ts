@@ -1,11 +1,16 @@
 /**
- * The press-retry budget, kept free of React so it can be tested directly.
+ * The user-turn retry budget, kept free of React so it can be tested directly.
  *
- * A press that FAILED after the engine's own transient retries used to end
+ * A turn that FAILED after the engine's own transient retries used to end
  * as a banner and nothing else: the user had to notice it and find the retry
- * link. Now one press re-runs itself once, after a short backoff, before the
- * failure is shown. This module owns that policy; the runtime supplies the
- * turn execution and the lane guard so a superseded press stays superseded.
+ * link. Now a user-started turn re-runs itself once, after a short backoff,
+ * before the failure is shown. This module owns that policy; the runtime
+ * supplies the turn execution and the lane guard so a superseded turn stays
+ * superseded. The name keeps "press" because the policy is outcome-based:
+ * every turn a user started — a press, the first screen after boot or a
+ * confirmed rebuild, a refresh, an auth transition, a queued edit — fails
+ * and retries the same way, a stream stall included. Background pregen
+ * builds never run through it: their failures stay invisible by design.
  */
 
 import type { CancelAwareTurnOutcome } from './cancel'
