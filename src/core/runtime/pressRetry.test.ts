@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { LLMAnswerStallError } from '../llm/sse'
 import { runPressWithRetry, type PressAttemptOutcome } from './pressRetry'
 
 /** A policy with the loud parts stubbed: record attempts and retries. */
@@ -85,5 +86,30 @@ describe('runPressWithRetry', () => {
     expect(await h.run()).toBe('failed')
     expect(h.attempts).toEqual([false]) // retrying could not help (no key)
     expect(h.retries).toBe(0)
+  })
+
+  it('a turn that died on an answer-stall is re-run once automatically', async () => {
+    // The policy sees a failed attempt — that is all failTurn can hand it —
+    // and is blind to the error class on purpose: a provider stall (the
+    // LLMAnswerStallError behind the "stopped answering" banner) gets the
+    // same automatic second attempt as any transient failure. Only a second
+    // failure reaches the user, and it carries the exhausted-retry note.
+    const stall = new LLMAnswerStallError(60_000).message
+    const seen: Array<{ isRetry: boolean; failure: string | null }> = []
+    let n = 0
+    const outcome = await runPressWithRetry({
+      attempt: async (isRetry) => {
+        const failure = n++ === 0 ? stall : null
+        seen.push({ isRetry, failure })
+        return failure === null ? 'applied' : 'failed'
+      },
+      delayMs: 700,
+      wait: async () => {},
+      onRetry: () => {},
+      laneTaken: () => false
+    })
+    expect(outcome).toBe('applied')
+    expect(seen[0]).toEqual({ isRetry: false, failure: stall })
+    expect(seen[1]).toEqual({ isRetry: true, failure: null })
   })
 })

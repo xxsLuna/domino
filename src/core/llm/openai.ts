@@ -1,4 +1,5 @@
 import {
+  canStreamPayloadSilent,
   effectiveReasoning,
   isOpenAIReasoningModel,
   modelTakesReasoning,
@@ -168,10 +169,20 @@ export function createOpenAIAdapter(config: LLMConfig): LLMAdapter {
     // unset level runs OpenAI reasoning models at low, not their slow
     // default — and they reject any temperature, so none is sent.
     const level = effectiveReasoning(config)
+    const reasoningSent = !!(level && modelTakesReasoning(config.model))
     const effort =
       level && modelTakesReasoning(config.model)
         ? { reasoning_effort: openaiReasoningEffort(level, config.model) }
         : {}
+    // A model this request asked to reason — or an OpenAI-family reasoning
+    // model, which thinks regardless — can legally stream only comment
+    // keep-alives while it thinks; this wire carries no reasoning summary
+    // (see canStreamPayloadSilent). The answer-payload window is off for that
+    // shape, exactly as it was before the window existed; the byte window and
+    // the hard cap still guard it.
+    const payloadIdleMs = canStreamPayloadSilent(config.model, reasoningSent)
+      ? Number.POSITIVE_INFINITY
+      : req.payloadIdleTimeoutMs
     const body = {
       model: config.model,
       stream: true,
@@ -198,7 +209,7 @@ export function createOpenAIAdapter(config: LLMConfig): LLMAdapter {
         },
         body: JSON.stringify(body)
       },
-      { signal: req.signal, idleMs: req.idleTimeoutMs }
+      { signal: req.signal, idleMs: req.idleTimeoutMs, payloadIdleMs }
     )
 
     const calls = new ToolCallTracker()
@@ -206,7 +217,11 @@ export function createOpenAIAdapter(config: LLMConfig): LLMAdapter {
     let emitted = false
 
     try {
-      for await (const payload of sseData(res, { idleMs: guard.idleMs, signal: guard.signal })) {
+      for await (const payload of sseData(res, {
+        idleMs: guard.idleMs,
+        payloadIdleMs: guard.payloadIdleMs,
+        signal: guard.signal
+      })) {
         let json: OpenAIChunk
         try {
           json = JSON.parse(payload)

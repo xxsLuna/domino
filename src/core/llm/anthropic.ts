@@ -377,7 +377,7 @@ export function createAnthropicAdapter(config: LLMConfig): LLMAdapter {
         },
         body: JSON.stringify(body)
       },
-      { signal: req.signal, idleMs: req.idleTimeoutMs }
+      { signal: req.signal, idleMs: req.idleTimeoutMs, payloadIdleMs: req.payloadIdleTimeoutMs }
     )
 
     const open = new Map<number, OpenBlock>()
@@ -388,7 +388,16 @@ export function createAnthropicAdapter(config: LLMConfig): LLMAdapter {
     let usageSent = false
 
     try {
-      for await (const payload of sseData(res, { idleMs: guard.idleMs, signal: guard.signal })) {
+      // The answer-payload window stays ON for Anthropic in every thinking
+      // mode: extended thinking streams each thought token as a
+      // content_block_delta/thinking_delta payload (handled below — the
+      // adapter could not capture signatures without that stream), so a
+      // thinking Anthropic stream keeps delivering real events.
+      for await (const payload of sseData(res, {
+        idleMs: guard.idleMs,
+        payloadIdleMs: guard.payloadIdleMs,
+        signal: guard.signal
+      })) {
         let event: AnthropicEvent
         try {
           event = JSON.parse(payload)

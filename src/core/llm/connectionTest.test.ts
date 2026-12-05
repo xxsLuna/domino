@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { setHttpFetch } from '../net'
 import { classifyLlmError, keyFormat, keyTestIdentity, testCooldownBlocked, testLlmConnection } from './connectionTest'
 import { LLMRequestError } from './retry'
-import { LLMStallError } from './sse'
+import { LLMAnswerStallError, LLMStallError } from './sse'
 import type { LLMConfig } from './types'
 
 const CFG: LLMConfig = {
@@ -59,6 +59,9 @@ describe('classifyLlmError', () => {
     expect(classifyLlmError(err('503 Service Unavailable', 503))).toBe('server')
     expect(classifyLlmError(err('LLM request timed out after 300s'))).toBe('timeout')
     expect(classifyLlmError(new LLMStallError(90_000))).toBe('timeout')
+    // The answer (payload) stall subclasses LLMStallError, so every surface
+    // that already handles a stall handles the keep-alive-only variant.
+    expect(classifyLlmError(new LLMAnswerStallError(60_000))).toBe('timeout')
     expect(classifyLlmError(err('LLM request failed: network error — Failed to fetch'))).toBe(
       'network'
     )
