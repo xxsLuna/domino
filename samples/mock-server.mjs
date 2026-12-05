@@ -10,7 +10,10 @@
  *   POST /mock-hang          → the next N chat calls stall after the first SSE
  *                              chunk (scope=pregen: background builds only).
  *                              A client that hangs up on one bumps `closed`.
- *   POST /mock-reset         → clear both injections
+ *   POST /mock-sparse        → the next N render_ui calls stream their
+ *                              arguments as a few large bursts (a model-shaped
+ *                              multi-KB spec) — the sparse-stream preview scenario
+ *   POST /mock-reset         → clear all injections
  *   GET  /app.domino         → the ExampleCRM definition wired to this server
  *   GET  /perf.domino        → PerfGrid: the 200-row field-performance fixture
  *   GET  /perf-rows          → 200 table rows (the fixture's [data] source)
@@ -38,6 +41,7 @@ let changedServes = 0
  */
 let failMode = null // { status, remaining }
 let hangMode = null // { remaining, scope }
+let sparseMode = null // { remaining, chunks, gapMs, rows, pad }
 
 /** Background-build prompts: a page build or a read-only predicted click. */
 /**
@@ -860,6 +864,69 @@ function nodeKeyOrder(_key, value) {
   return ordered
 }
 
+/* ------------------------- sparse-chunk injection ---------------------------
+ * The on-device defect: a real provider streamed render_ui's arguments as
+ * ~11 large chunks over ~34 s, in the key order the MODEL chose (layout
+ * before the page's id, `pages` before `page`, props before grid), and no
+ * prefix until nearly the last byte looked like a valid spec — so the user
+ * watched a status line for half a minute and then a one-swap page. The
+ * 90-char prompt-ordered stream the suite streamed before could never show
+ * that. POST /mock-sparse arms this: the next N live render_ui calls send a
+ * model-shaped, table-inflated spec (tens of KB) in `chunks` bursts `gapMs`
+ * apart, and the E2E asserts the page assembles WHILE it arrives.
+ *
+ * TODO(fixture): this shape is an EMULATION of the observed stream, not
+ * evidence — the real bytes are not captured yet. The next device session
+ * tees the provider stream; the captured SSE replaces this emulation and is
+ * replayed as-is by the test this fixture will live beside
+ * (e2e/fixtures/sse.sse + a replay spec).
+ */
+function modelNode(n) {
+  if (!n || typeof n !== 'object') return n
+  const o = {}
+  if ('name' in n) o.name = n.name
+  if ('id' in n) o.id = n.id
+  if ('props' in n) o.props = n.props // props before grid: how models deviate
+  if ('grid' in n) o.grid = n.grid
+  if ('children' in n) o.children = (n.children ?? []).map(modelNode)
+  for (const k of Object.keys(n)) if (!(k in o)) o[k] = n[k]
+  return o
+}
+
+/** A call's arguments as a real model writes them, with a big table. */
+function sparseArgs(call) {
+  const spec = call?.spec
+  if (!spec || !Array.isArray(spec.pages)) return JSON.stringify(call, nodeKeyOrder)
+  for (const p of spec.pages) {
+    for (const n of p.layout ?? []) {
+      const rows = n?.props?.rows
+      if (Array.isArray(rows) && rows.length > 0) {
+        const base = rows[0]
+        const width = Math.max(1, base.length)
+        for (let r = rows.length; r < sparseMode.rows; r++) {
+          rows.push(
+            base.map((c, i) =>
+              i === 0 ? `Lead ${r + 1}` : i === width - 1 ? `$${(r * 137) % 977}` : c
+            )
+          )
+        }
+      }
+    }
+  }
+  const pages = spec.pages.map((p) => ({ layout: (p.layout ?? []).map(modelNode), id: p.id, name: p.name }))
+  // pad KB: a model that front-loads `state`/`meta` writes tens of KB before
+  // `pages` even opens. No prefix then holds a pages array, so neither strict
+  // nor draft validation can recover a screen — only the received-byte count
+  // moves. The padding is the honest worst case for the preview path.
+  const pad = sparseMode.pad > 0 ? ' '.repeat(sparseMode.pad * 1024) : ''
+  const out = pad
+    ? { version: spec.version, nav: spec.nav, page: spec.page, state: { ...spec.state, pad }, pages }
+    : { version: spec.version, nav: spec.nav, pages, page: spec.page }
+  if (!pad && spec.state) out.state = spec.state // state last: another common reorder
+  for (const k of Object.keys(spec)) if (!(k in out)) out[k] = spec[k]
+  return JSON.stringify(out)
+}
+
 async function streamChat(res, body) {
   stats.llm++
   const dbg = (body.messages ?? []).map((m) => `${m.role}: ${String(m.content ?? '').slice(0, 160)}`)
@@ -915,6 +982,9 @@ async function streamChat(res, body) {
   })
   const isMaker = (body.tools ?? []).some((t) => (t.function?.name ?? t.name) === 'write_domino')
   const calls = isMaker ? planMakerCalls(body.messages ?? []) : planToolCalls(body.messages ?? [])
+  // Sparse injection applies to live render_ui turns only (background builds
+  // keep their normal shape so pregen specs stay fast and deterministic).
+  let sparseLeft = sparseMode && !isPregenCall(body.messages) ? sparseMode.remaining : 0
   const send = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`)
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -936,8 +1006,16 @@ async function streamChat(res, body) {
         }
       ]
     })
-    const args = JSON.stringify(call.args, nodeKeyOrder)
-    const size = 90
+    let args = JSON.stringify(call.args, nodeKeyOrder)
+    let size = 90
+    let gapMs = CHUNK_MS
+    if (call.name === 'render_ui' && sparseLeft > 0) {
+      sparseLeft--
+      sparseMode.remaining--
+      args = sparseArgs(call.args)
+      size = Math.max(1, Math.ceil(args.length / sparseMode.chunks))
+      gapMs = sparseMode.gapMs
+    }
     for (let i = 0; i < args.length; i += size) {
       send({
         choices: [
@@ -949,7 +1027,7 @@ async function streamChat(res, body) {
           }
         ]
       })
-      if (CHUNK_MS > 0) await sleep(CHUNK_MS)
+      if (gapMs > 0) await sleep(gapMs)
     }
   }
 
@@ -1197,9 +1275,33 @@ const server = createServer(async (req, res) => {
     }
   }
 
+  if (url.pathname === '/mock-sparse' && req.method === 'POST') {
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    try {
+      const body = JSON.parse(raw || '{}')
+      const calls = Number(body.calls ?? 1)
+      const chunks = Number(body.chunks ?? 11)
+      const gapMs = Number(body.gapMs ?? 2500)
+      const rows = Number(body.rows ?? 150)
+      const pad = Number(body.pad ?? 0)
+      sparseMode = {
+        remaining: Number.isFinite(calls) && calls > 0 ? calls : Infinity,
+        chunks: Number.isFinite(chunks) && chunks >= 2 ? chunks : 11,
+        gapMs: Number.isFinite(gapMs) && gapMs >= 0 ? gapMs : 2500,
+        rows: Number.isFinite(rows) && rows >= 0 ? rows : 150,
+        pad: Number.isFinite(pad) && pad >= 0 ? pad : 0
+      }
+      return json(res, 200, { ok: true })
+    } catch (err) {
+      return json(res, 400, { error: String(err) })
+    }
+  }
+
   if (url.pathname === '/mock-reset' && req.method === 'POST') {
     failMode = null
     hangMode = null
+    sparseMode = null
     return json(res, 200, { ok: true })
   }
 

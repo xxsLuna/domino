@@ -468,6 +468,42 @@ export function tryValidateUiSpec(input: unknown): UiSpec | null {
 }
 
 /**
+ * Draft validation for the streaming preview only. The strict schema needs a
+ * `page` pointer and a page `id` — keys a model may well write AFTER the page
+ * content: the prompt suggests `page` first and `id` before `layout`, but key
+ * order is a request, not a guarantee, and a model that streams `layout` (or
+ * even `pages`) first leaves every prefix until near the last byte "invalid".
+ * The preview cannot wait that long — a provider delivering tens of KB in a
+ * few large bursts would show nothing while it streamed. So a draft may
+ * borrow a page id: the streamed `page`, else the first nav id (nav ids are
+ * page ids by contract), else a placeholder. Only complete nodes are ever in
+ * the draft; the final screen still goes through strict validation, so what
+ * lands is exactly what a non-streaming render would produce.
+ */
+export function tryValidateUiSpecDraft(input: unknown): UiSpec | null {
+  const strict = tryValidateUiSpec(input)
+  if (strict) return strict
+  if (!isRecord(input) || !Array.isArray(input.pages) || !input.pages.length) return null
+  let borrowed = typeof input.page === 'string' && input.page ? input.page : ''
+  if (!borrowed && Array.isArray(input.nav)) {
+    const first = input.nav.find((n) => isRecord(n) && typeof n.id === 'string' && n.id)
+    if (first) borrowed = (first as { id: string }).id
+  }
+  if (!borrowed) borrowed = 'preview'
+  let unnamed = 0
+  const pages = input.pages.map((p, i) => {
+    // A page that already carries an id (string or number — normalizeUiSpec
+    // reads both) keeps it; only a nameless page borrows one.
+    if (!isRecord(p) || (typeof p.id === 'string' && p.id) || typeof p.id === 'number') return p
+    // The first page takes the borrowed id; later ones get distinct variants.
+    const id = unnamed === 0 ? borrowed : `${borrowed}-${i}`
+    unnamed++
+    return { ...p, id }
+  })
+  return tryValidateUiSpec({ ...input, pages })
+}
+
+/**
  * Pages delivered in earlier turns stay available (newer versions win), so
  * the model only has to send the page it is showing — re-sending every page
  * each turn multiplied output (and latency) for no visible change.

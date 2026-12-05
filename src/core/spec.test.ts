@@ -15,6 +15,7 @@ import {
   resolveDataBindings,
   resolveStateBindings,
   tryValidateUiSpec,
+  tryValidateUiSpecDraft,
   validateUiSpec,
   withKnownPages,
   withTargetPage,
@@ -775,5 +776,49 @@ describe('binding resolution keeps identities the memos rely on', () => {
   it('an unchanged resolveDataBindings pass keeps the whole node identical', () => {
     const node: CardNode = { name: 'StatCard', id: 's', props: { label: 'x', value: 1 } }
     expect(resolveDataBindings(node, { perf: { title: 'T' } })).toBe(node)
+  })
+})
+
+describe('tryValidateUiSpecDraft (streaming preview)', () => {
+  it('returns the strict spec unchanged once it is valid', () => {
+    const ok = { version: 1, page: 'p', pages: [{ id: 'p', name: 'P', layout: [] }] }
+    expect(tryValidateUiSpecDraft(ok)).toEqual(tryValidateUiSpec(ok))
+  })
+
+  it('borrows the first nav id while `page` and the page id are still streaming', () => {
+    // The model wrote pages before page, and layout before the page's id.
+    const draft = tryValidateUiSpecDraft({
+      version: 1,
+      nav: [{ id: 'main', label: 'Home' }, { id: 'settings', label: 'Settings' }],
+      pages: [{ layout: [{ name: 'Heading', props: { text: 'Hi' } }] }]
+    })
+    expect(draft).toMatchObject({
+      page: 'main',
+      pages: [{ id: 'main', layout: [{ name: 'Heading' }] }]
+    })
+  })
+
+  it('falls back to a placeholder page id when nothing identifies the page', () => {
+    const draft = tryValidateUiSpecDraft({
+      version: 1,
+      pages: [{ layout: [{ name: 'Heading', props: { text: 'Hi' } }] }]
+    })
+    expect(draft?.pages[0].id).toBeTruthy()
+    expect(draft?.page).toBe(draft?.pages[0].id)
+  })
+
+  it('gives streamed-but-nameless pages distinct ids', () => {
+    const draft = tryValidateUiSpecDraft({
+      version: 1,
+      page: 'home',
+      pages: [{ layout: [] }, { layout: [{ name: 'Heading', props: { text: 'x' } }] }]
+    })
+    expect(draft?.pages.map((p) => p.id)).toEqual(['home', 'home-1'])
+  })
+
+  it('still returns null while no page has streamed', () => {
+    expect(tryValidateUiSpecDraft({ version: 1 })).toBeNull()
+    expect(tryValidateUiSpecDraft({ version: 1, page: 'p', pages: [] })).toBeNull()
+    expect(tryValidateUiSpecDraft({ version: 1, pages: 'x' })).toBeNull()
   })
 })
