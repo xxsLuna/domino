@@ -4,10 +4,10 @@ export const MOCK_URL = 'http://127.0.0.1:8790'
 export const MOCK_STATS = `${MOCK_URL}/stats`
 export const APP_DOMINO = 'http://localhost:8790/app.domino'
 
-/** Inject a fault into the mock LLM (mock-fail / mock-hang / mock-reset). */
+/** Inject a fault into the mock LLM (mock-fail / mock-hang / mock-sparse). */
 export async function mockPost(
   request: APIRequestContext,
-  path: 'mock-fail' | 'mock-hang' | 'mock-reset',
+  path: 'mock-fail' | 'mock-hang' | 'mock-reset' | 'mock-sparse',
   data: Record<string, unknown> = {}
 ): Promise<void> {
   await request.post(`${MOCK_URL}/${path}`, { data })

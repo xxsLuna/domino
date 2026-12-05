@@ -5,6 +5,7 @@ import {
   gapMessage,
   iterateNodes,
   tryValidateUiSpec as validate,
+  tryValidateUiSpecDraft,
   type BindingGap,
   type UiSpec
 } from '../spec'
@@ -357,7 +358,15 @@ export async function* runAgentTurn(opts: AgentTurnOptions): AsyncGenerator<Agen
                   }
                   if (tc.name === 'render_ui' && now - lastPreviewAt >= PREVIEW_INTERVAL_MS) {
                     const partial = extractPartialSpec(tc.args)
-                    const spec = partial ? tryValidateUiSpec(partial) : null
+                    // A half-streamed spec is rarely strict-valid: models write
+                    // keys in their own order, and the page id (or even `page`)
+                    // often arrives only near the end — a large sparse chunk
+                    // would then preview nothing at all and the page would
+                    // appear in one swap. Validate the draft too: every node it
+                    // contains is complete, only the page id may be borrowed
+                    // (see tryValidateUiSpecDraft). The FINAL screen stays
+                    // strict, so the finished render is untouched.
+                    const spec = partial ? tryValidatePreview(partial) : null
                     if (spec) {
                       lastPreviewAt = now
                       yield { type: 'spec', spec, final: false }
@@ -853,6 +862,21 @@ export function specRepairNotes(raw: unknown, spec: UiSpec): string[] {
 function tryValidateUiSpec(input: unknown): UiSpec | null {
   const spec = validate(input)
   return spec && withRegistryNames(spec)
+}
+
+/**
+ * Preview-path validation: strict first, then the draft pass that lends a
+ * page id to a page whose own `id`/`page` keys have not streamed in yet —
+ * so a sparse, large-chunk stream still assembles on screen from the first
+ * closed node. A draft without a single recoverable node draws a bare page,
+ * so it waits for real content instead.
+ */
+function tryValidatePreview(input: unknown): UiSpec | null {
+  const strict = tryValidateUiSpec(input)
+  if (strict) return strict
+  const draft = tryValidateUiSpecDraft(input)
+  if (!draft || !draft.pages.some((p) => p.layout.length > 0)) return null
+  return withRegistryNames(draft)
 }
 
 /** Whether a tool-call argument string is a JSON object (what every provider replays). */

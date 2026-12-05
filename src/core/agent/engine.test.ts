@@ -834,3 +834,118 @@ describe('repair notes', () => {
     expect(JSON.parse(history.at(-1)!.content)).toEqual({ ok: true })
   })
 })
+
+describe('progressive preview under sparse chunks', () => {
+  // A render_ui as a real model writes one — keys in the order the prompt
+  // suggests is a request, not a guarantee: the page carries `layout` before
+  // its own id, `pages` arrives before `page`, node props precede `grid`,
+  // and the table makes the arguments big. A provider that flushes this in
+  // ~11 large chunks (the Galaxy S23 trace: 11 chunks over ~34 s) must still
+  // assemble the page on screen, not swap it in whole at the end.
+  const sparseSpec = {
+    version: 1,
+    nav: [{ id: 'main', label: 'Home', icon: 'home' }],
+    pages: [
+      {
+        layout: [
+          {
+            name: 'PageHeader',
+            id: 'main-header',
+            props: { title: 'Dashboard', description: 'Pipeline overview over many many chars' },
+            grid: { x: 0, y: 0, w: 12, h: 1 }
+          },
+          ...Array.from({ length: 8 }, (_, i) => ({
+            name: 'StatCard',
+            id: `stat-${i}`,
+            props: { label: `Metric ${i}`, value: `${i * 7}`, description: 'week over week' },
+            grid: { x: (i % 4) * 3, y: 1 + Math.floor(i / 4), w: 3, h: 2 }
+          })),
+          {
+            name: 'Table',
+            id: 'main-table',
+            props: {
+              title: 'Recent leads',
+              columns: ['Name', 'Value'],
+              rows: Array.from({ length: 80 }, (_, i) => [`Lead ${i}`, `$${i * 13}`])
+            },
+            grid: { x: 0, y: 3, w: 12, h: 6 }
+          }
+        ],
+        id: 'main',
+        name: 'Dashboard'
+      }
+    ],
+    page: 'main'
+  }
+  const sparseArgs = JSON.stringify({ spec: sparseSpec })
+
+  /** Stream the args in `parts` bursts; Date.now jumps `stepMs` per delta,
+   *  emulating a network that delivers one large chunk every few seconds. */
+  async function sparseRun(parts: number, stepMs = 3_000): Promise<AgentUpdate[]> {
+    const real = Date.now
+    let now = 1_000
+    Date.now = () => (now += stepMs)
+    try {
+      const adapter: LLMAdapter = {
+        async *chat(): AsyncIterable<StreamDelta> {
+          yield { type: 'tool_call_start', id: 'c1', name: 'render_ui' }
+          const size = Math.ceil(sparseArgs.length / parts)
+          for (let i = 0; i < sparseArgs.length; i += size) {
+            yield { type: 'tool_call_args', id: 'c1', argsDelta: sparseArgs.slice(i, i + size) }
+          }
+          yield { type: 'tool_call_end', id: 'c1' }
+          yield { type: 'done' }
+        }
+      }
+      return await collect(
+        runAgentTurn({
+          adapter,
+          system: 's',
+          history: [{ role: 'user', content: 'go' }],
+          api: API
+        })
+      )
+    } finally {
+      Date.now = real
+    }
+  }
+
+  const nodeCount = (u: AgentUpdate): number =>
+    u.type === 'spec' ? u.spec.pages.reduce((n, p) => n + p.layout.length, 0) : 0
+
+  it('emits growing previews from large sparse bursts of a model-ordered spec', async () => {
+    const updates = await sparseRun(11)
+    const previews = updates.filter((u) => u.type === 'spec' && !u.final)
+    // Every burst must land a preview — the page assembles while it streams.
+    expect(previews.length).toBeGreaterThanOrEqual(5)
+    const sizes = previews.map(nodeCount)
+    expect(sizes[0]).toBeGreaterThanOrEqual(1)
+    for (let i = 1; i < sizes.length; i++) expect(sizes[i]).toBeGreaterThanOrEqual(sizes[i - 1])
+    expect(sizes[sizes.length - 1]).toBeGreaterThan(sizes[0])
+    // The whole spec is in pages — every preview is a real page, not a shell.
+    for (const p of previews) {
+      if (p.type !== 'spec') continue
+      expect(p.spec.pages.length).toBe(1)
+      expect(p.spec.page).toBe('main')
+    }
+    expect(finals(updates)).toHaveLength(1)
+  })
+
+  it('the final screen is identical whether the args streamed or arrived whole', async () => {
+    const streamed = await sparseRun(11)
+    const history: ChatMessage[] = [{ role: 'user', content: 'go' }]
+    const whole = await collect(
+      runAgentTurn({
+        adapter: scripted([{ calls: [{ name: 'render_ui', args: sparseArgs }] }], []),
+        system: 's',
+        history,
+        api: API
+      })
+    )
+    const fin = (ups: AgentUpdate[]) =>
+      JSON.stringify(ups.filter((u) => u.type === 'spec' && u.final))
+    expect(fin(streamed)).toHaveLength(fin(whole).length)
+    expect(fin(streamed)).toBe(fin(whole))
+    expect(fin(whole)).toContain('main-table')
+  })
+})
