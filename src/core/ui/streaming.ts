@@ -63,9 +63,60 @@ export function streamView(current: UiSpec | null, preview: UiSpec): StreamView 
   const known = new Set(prev.layout.map((n) => n.id).filter(Boolean))
   const arrived = new Map<string, CardNode>()
   for (const n of next.layout) if (n.id && n !== last) arrived.set(n.id, n)
-  const layout = prev.layout.map((n) => (n.id && arrived.get(n.id)) || n)
-  const fresh = next.layout.filter((n) => !n.id || !known.has(n.id))
-  // The streaming node either still shows its current version (known id) or is new.
+
+  // Dev-only churn probe: a same-page stream whose ids share nothing with the
+  // current page is id churn — the shape that used to duplicate blocks
+  // mid-turn. Counted per preview so a device session can measure its rate.
+  if (import.meta.env.DEV) {
+    const ids = next.layout.map((n) => n.id).filter((id): id is string => id !== undefined)
+    if (ids.length >= 2 && !ids.some((id) => known.has(id)))
+      console.log(
+        `[domino-churn] page=${preview.page} incoming=${next.layout.length} prev=${prev.layout.length}`
+      )
+  }
+
+  // Id churn fallback: a re-render may rewrite node ids, and id-only matching
+  // would then treat the new node as brand-new and append it beside its old
+  // self — the page briefly shows the header twice. An incoming node whose id
+  // is not on the current page takes over the slot of the old node with the
+  // SAME NAME at the SAME index-within-name, but only while both layouts hold
+  // that name equally often and an id match has not already claimed the slot.
+  // Duplicate names with mismatched counts, or any other reshaping, fall back
+  // to keeping the old node and appending the new: a block that lands late
+  // beats a block that lands wrong. (Id-keyed side effects — the action cache
+  // in core/runtime/turn.ts, learned links, press marks, the edit highlight —
+  // stay stale across a churn; tracked separately.)
+  const slots = new Map<string, number[]>() // prev slots per name, in order
+  prev.layout.forEach((n, i) => {
+    const at = slots.get(n.name)
+    if (at) at.push(i)
+    else slots.set(n.name, [i])
+  })
+  const taken = new Set<number>() // slots an incoming node with the same id places into
+  prev.layout.forEach((n, i) => {
+    if (n.id && next.layout.some((m) => m.id === n.id)) taken.add(i)
+  })
+  const nextCount = new Map<string, number>()
+  for (const n of next.layout) nextCount.set(n.name, (nextCount.get(n.name) ?? 0) + 1)
+  const replaced = new Map<number, CardNode>()
+  const fresh: CardNode[] = []
+  const seen = new Map<string, number>()
+  for (const n of next.layout) {
+    const k = seen.get(n.name) ?? 0 // this node's index within its name
+    seen.set(n.name, k + 1)
+    if (n.id && known.has(n.id)) continue // id match: placed where its old self sits
+    const at = slots.get(n.name)
+    const slot = at && at.length === nextCount.get(n.name) && k < at.length ? at[k] : undefined
+    if (slot === undefined || taken.has(slot)) fresh.push(n)
+    else if (n !== last) replaced.set(slot, n)
+    // a streaming name match keeps showing its current version: never blank
+    // an old node before the final landing, even when it is already paired.
+  }
+
+  // A name fallback never overrides an id match: the id match wins.
+  const layout = prev.layout.map((n, i) => (n.id && arrived.get(n.id)) || replaced.get(i) || n)
+  // The streaming node either still shows its current version (matched by id
+  // or by name) or is new.
   const lastIsNew = last !== undefined && fresh.includes(last)
   const hidden = lastIsNew && !last.grid ? last : undefined
   layout.push(...fresh.filter((n) => n !== hidden))

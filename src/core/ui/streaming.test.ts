@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import type { CardNode, UiSpec } from '../spec'
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
+import type { CardNode, PageSpec, UiSpec } from '../spec'
 import { changedNodeIds, fallbackSkeletonPage, skeletonFromPage, streamView } from './streaming'
 
 const node = (
@@ -73,6 +73,142 @@ describe('streamView', () => {
     // …and the preview's own state wins once it arrives.
     const own = { ...spec('leads', [node('a', 0)]), state: { q: '' } }
     expect(streamView(current, own).spec.state).toEqual({ q: '' })
+  })
+})
+
+/**
+ * Id churn: the model re-renders the same page with every node id rewritten.
+ * The preview must never show a block twice, never blank one, and must leave
+ * the final landing exactly as the strict spec says.
+ */
+describe('streamView under id churn', () => {
+  let log: MockInstance
+  beforeEach(() => {
+    log = vi.spyOn(console, 'log').mockImplementation(() => {})
+  })
+  afterEach(() => log.mockRestore())
+
+  const cn = (
+    name: string,
+    id: string,
+    y: number,
+    props: Record<string, unknown> = {}
+  ): CardNode => ({ name, id, props, grid: { x: 0, y, w: 12, h: 1 } })
+  const current = spec('leads', [
+    cn('PageHeader', 'h1', 0, { title: 'Leads' }),
+    cn('Table', 't1', 1, { rows: 4 }),
+    cn('StatCard', 's1', 2)
+  ])
+  const page = (s: UiSpec): PageSpec => s.pages[0]
+  const names = (v: ReturnType<typeof streamView>): string[] =>
+    page(v.spec)
+      .layout.map((n) => n.name)
+      .sort()
+  // The same three blocks with all ids rewritten, arriving node by node: the
+  // preview after `upto` nodes have streamed in.
+  const stage = (upto: number): UiSpec =>
+    spec(
+      'leads',
+      [
+        cn('PageHeader', 'h2', 0, { title: 'Leads' }),
+        cn('Table', 't2', 1, { rows: 8 }),
+        cn('StatCard', 's2', 2)
+      ].slice(0, upto)
+    )
+  // Preview slots filled with a different block than the one they held.
+  const mispaired = (v: ReturnType<typeof streamView>, base: UiSpec): number =>
+    page(v.spec)
+      .layout.slice(0, page(base).layout.length)
+      .filter((n, i) => n.name !== page(base).layout[i].name).length
+
+  it('a churned re-render never duplicates a block mid-turn', () => {
+    for (const upto of [1, 2, 3]) {
+      const v = streamView(current, stage(upto))
+      // one header, not two — and no extra node beside an old self
+      expect(names(v)).toEqual(['PageHeader', 'StatCard', 'Table'])
+      expect(page(v.spec).layout).toHaveLength(3)
+      expect(mispaired(v, current)).toBe(0)
+      expect(v.pending).toBeUndefined() // the old version stays visible until landing
+      expect(v.hidden).toBeUndefined()
+    }
+  })
+
+  it('is pure: previews leave both specs untouched and the landing stays byte-exact', () => {
+    const beforeCurrent = structuredClone(current)
+    const final = stage(3)
+    const beforeFinal = structuredClone(final)
+    const strict = JSON.stringify(final)
+    for (const upto of [1, 2]) streamView(current, stage(upto))
+    const v = streamView(current, final)
+    expect(current).toEqual(beforeCurrent)
+    expect(final).toEqual(beforeFinal)
+    // Every placed node IS the incoming spec's own object; only the node still
+    // streaming shows its old version. The runtime renders the (untouched)
+    // strict spec at landing, so the final page is that spec byte for byte.
+    const landed = page(final).layout
+    expect(page(v.spec).layout.filter((n, i) => n !== landed[i])).toEqual([page(current).layout[2]])
+    expect(JSON.stringify(final)).toBe(strict)
+  })
+
+  it('an inserted block, alone or with churn, never lands in the wrong slot', () => {
+    const banner = cn('Banner', 'b2', 0, { text: 'Saved' })
+    // Insertion at the top, ids stable: the new block appends, slots hold.
+    const keep = streamView(current, spec('leads', [banner, ...page(current).layout]))
+    expect(mispaired(keep, current)).toBe(0)
+    expect(page(keep.spec).layout.map((n) => n.id)).toEqual(['h1', 't1', 's1', 'b2'])
+    // Insertion at the top while every surviving id churns: still zero
+    // mispairings — the churned header takes the header's slot, the new
+    // banner only appends (today's behaviour, nothing wedged in between).
+    const churn = streamView(
+      current,
+      spec('leads', [
+        banner,
+        cn('PageHeader', 'h2', 0, { title: 'Leads' }),
+        cn('Table', 't2', 1, { rows: 8 })
+      ])
+    )
+    expect(mispaired(churn, current)).toBe(0)
+    expect(page(churn.spec).layout.map((n) => n.name)).toEqual([
+      'PageHeader',
+      'Table',
+      'StatCard',
+      'Banner'
+    ])
+    expect(page(churn.spec).layout.map((n) => n.id)).toEqual(['h2', 't1', 's1', 'b2'])
+  })
+
+  it('an ambiguous same-name shape falls back to keeping the old and appending the new', () => {
+    const twin = spec('leads', [cn('StatCard', 's1', 1), cn('StatCard', 's2', 2)])
+    // Same name, more copies: index-within-name has nothing safe to pair.
+    const more = streamView(
+      twin,
+      spec('leads', [cn('StatCard', 'x1', 1), cn('StatCard', 'x2', 2), cn('StatCard', 'x3', 3)])
+    )
+    expect(page(more.spec).layout.map((n) => n.id)).toEqual(['s1', 's2', 'x1', 'x2', 'x3'])
+    expect(more.pending?.id).toBe('x3')
+    // Same name, fewer copies streamed so far — counts still disagree.
+    const few = streamView(twin, spec('leads', [cn('StatCard', 'x1', 1)]))
+    expect(page(few.spec).layout.map((n) => n.id)).toEqual(['s1', 's2', 'x1'])
+    expect(few.pending?.id).toBe('x1')
+    // Counts agree but an id match already claimed the only candidate slot.
+    const crossed = streamView(
+      twin,
+      spec('leads', [cn('StatCard', 'x1', 1), cn('StatCard', 's1', 2)])
+    )
+    expect(page(crossed.spec).layout.map((n) => n.id)).toEqual(['s1', 's2', 'x1'])
+  })
+
+  it('probes a pure id churn once per preview, under DEV', () => {
+    streamView(current, stage(2))
+    expect(log).toHaveBeenCalledTimes(1) // once per preview, not per node
+    expect(log).toHaveBeenCalledWith('[domino-churn] page=leads incoming=2 prev=3')
+    log.mockClear()
+    // A single overlapping id — a normal update — stays silent…
+    streamView(current, spec('leads', [cn('PageHeader', 'h1', 0), cn('Table', 't2', 1)]))
+    expect(log).not.toHaveBeenCalled()
+    // …and so does a stream that has not carried two ids yet.
+    streamView(current, stage(1))
+    expect(log).not.toHaveBeenCalled()
   })
 })
 
