@@ -133,6 +133,16 @@ jobs:
           mkdir -p release release-debug
           cd android
           if [ -n "$KEYSTORE_BASE64" ]; then
+            # Read the expected digest via :- so an unset value fails here,
+            # with this message, instead of the shell dying on an unbound
+            # variable (or comparing against an empty string that an empty
+            # digest would match vacuously). The value is a public
+            # certificate SHA-256 digest, not a secret — safe inline as is.
+            EXPECTED_CERT="${ANDROID_CERT_SHA256:-}"
+            if [ -z "$EXPECTED_CERT" ]; then
+              echo "::error::ANDROID_CERT_SHA256 is not set — cannot verify the release signing certificate"
+              exit 1
+            fi
             echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
             export DOMINO_KEYSTORE="$RUNNER_TEMP/release.keystore"
             ./gradlew --no-daemon assembleRelease
@@ -154,7 +164,7 @@ jobs:
             # "Signer #1 certificate SHA-256 digest: …" or "V2 Signer: certificate SHA-256 digest: …"
             DIGEST=$(echo "$CERTS" | grep -m1 -oE 'certificate SHA-256 digest: [0-9a-f]+' | awk '{print $NF}')
             echo "APK signing certificate SHA-256: $DIGEST"
-            if [ "$DIGEST" != "$ANDROID_CERT_SHA256" ]; then
+            if [ "$DIGEST" != "$EXPECTED_CERT" ]; then
               echo "::error::release APK is not signed with the domino release key"
               exit 1
             fi
