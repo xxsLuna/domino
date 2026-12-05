@@ -874,6 +874,12 @@ function nodeKeyOrder(_key, value) {
  * that. POST /mock-sparse arms this: the next N live render_ui calls send a
  * model-shaped, table-inflated spec (tens of KB) in `chunks` bursts `gapMs`
  * apart, and the E2E asserts the page assembles WHILE it arrives.
+ *
+ * TODO(fixture): this shape is an EMULATION of the observed stream, not
+ * evidence — the real bytes are not captured yet. The next device session
+ * tees the provider stream; the captured SSE replaces this emulation and is
+ * replayed as-is by the test this fixture will live beside
+ * (e2e/fixtures/sse.sse + a replay spec).
  */
 function modelNode(n) {
   if (!n || typeof n !== 'object') return n
