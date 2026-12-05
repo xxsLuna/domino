@@ -71,6 +71,11 @@ export default tseslint.config(
         document: 'readonly',
         localStorage: 'readonly',
         navigator: 'readonly',
+        // bench/measurement scripts (e2e/*.mjs) sample these in the page
+        performance: 'readonly',
+        PerformanceObserver: 'readonly',
+        requestAnimationFrame: 'readonly',
+        cancelAnimationFrame: 'readonly',
         __APP_VERSION__: 'readonly',
         __GIT_HASH__: 'readonly'
       }

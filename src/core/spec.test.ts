@@ -713,3 +713,67 @@ describe('a binding written as text never reaches the screen', () => {
     expect(c.props?.text).toBe('use {name} to filter')
   })
 })
+
+describe('binding resolution keeps identities the memos rely on', () => {
+  // CardGrid caches node signatures in a WeakMap keyed by the node object and
+  // its cells are memoized on the node's signature. A resolution pass that
+  // re-creates untouched subtrees invalidates all of that: a keystroke in one
+  // field would re-render (and re-stringify) a 200-row Table it never
+  // touched. The resolvers therefore copy only what actually changed.
+  const rows = Array.from({ length: 4 }, (_, i) => [`Row ${i}`, i])
+
+  it('resolveStateBindings returns the same node when nothing is bound', () => {
+    const node: CardNode = {
+      name: 'Table',
+      id: 't',
+      props: { columns: ['a', 'b'], rows },
+      children: []
+    }
+    expect(resolveStateBindings(node, { note: 'typed' })).toBe(node)
+  })
+
+  it('a state write copies the bound prop, not the untouched array inside it', () => {
+    const node: CardNode = {
+      name: 'Table',
+      id: 't',
+      props: { title: { $state: 'note' }, rows },
+      children: []
+    }
+    const out = resolveStateBindings(node, { note: 'typed' })
+    expect(out).not.toBe(node)
+    expect(out.props?.title).toBe('typed')
+    expect(out.props?.rows).toBe(rows) // the array itself survives
+  })
+
+  it('resolveStateBindings leaves a no-binding array holding a missing key alone', () => {
+    // {q} templates and plain values resolve to themselves; the array must
+    // survive the pass untouched, or every cell of the Table re-renders.
+    const node: CardNode = { name: 'List', id: 'l', props: { items: rows }, children: [] }
+    expect(resolveStateBindings(node, { other: 1 })).toBe(node)
+  })
+
+  it('resolveDataBindings copies only the branch a snapshot changed', () => {
+    const node: CardNode = {
+      name: 'Table',
+      id: 't',
+      props: {
+        title: { $data: 'perf.title' },
+        rows: [{ a: { $data: 'perf.title' } }, { b: 'plain' }]
+      },
+      children: []
+    }
+    const out = resolveDataBindings(node, { perf: { title: 'T' } })
+    const rowsOut = out.props?.rows as Array<Record<string, unknown>>
+    const srcRows = node.props?.rows as Array<Record<string, unknown>>
+    expect(rowsOut[0]).toEqual({ a: 'T' })
+    expect(rowsOut[1]).toBe(srcRows[1]) // untouched sibling: same object
+    const again = resolveDataBindings(node, { perf: { title: 'T' } })
+    expect(again).not.toBe(out) // fresh pass: fresh wrapper, identical unchanged leaves
+    expect((again.props?.rows as Array<Record<string, unknown>>)[1]).toBe(rowsOut[1])
+  })
+
+  it('an unchanged resolveDataBindings pass keeps the whole node identical', () => {
+    const node: CardNode = { name: 'StatCard', id: 's', props: { label: 'x', value: 1 } }
+    expect(resolveDataBindings(node, { perf: { title: 'T' } })).toBe(node)
+  })
+})

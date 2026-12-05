@@ -7,6 +7,7 @@ import {
   StateKeysContext,
   type Runtime
 } from './context'
+import { useScreenState, type ScreenState } from './screenState'
 import { breakpointFor, placeNodes, type Breakpoint, type Placement } from './layout'
 import { getComponent } from './registry'
 import { fallbackSkeletonPage, skeletonFromPage } from './streaming'
@@ -54,6 +55,12 @@ interface CardGridProps {
    * refreshes re-render without a model turn.
    */
   data?: Record<string, unknown>
+  /**
+   * The live screen-state overlay (see screenState.ts). Given, the grid
+   * subscribes to it: a state-keyed field's write re-resolves these bindings
+   * directly, without the Runtime re-rendering the screen around us.
+   */
+  screenState?: ScreenState
 }
 
 export function CardGrid({
@@ -66,7 +73,8 @@ export function CardGrid({
   chrome = 'app',
   density = 'comfortable',
   changed,
-  data
+  data,
+  screenState
 }: CardGridProps): React.JSX.Element {
   const gridRef = useRef<HTMLDivElement>(null)
   const bp = useContainerBreakpoint(gridRef)
@@ -91,6 +99,18 @@ export function CardGrid({
     []
   )
   const layout = useMemo(() => ({ bp, density }), [bp, density])
+  // The live overlay rides OVER the spec's own state: the runtime applies
+  // state-keyed field writes there, and a subscriber must never render a
+  // state older than what the user just typed.
+  const live = useScreenState(screenState)
+  const state = useMemo(() => {
+    if (Object.keys(live).length === 0) return spec.state ?? EMPTY
+    return spec.state ? { ...spec.state, ...live } : live
+  }, [spec.state, live])
+  // The data pass is cached per source snapshot: without that, any unrelated
+  // re-render re-resolves (and re-signatures) every BOUND node — a Table
+  // holding 200 rows pays a full JSON round-trip it cannot even observe.
+  const dataPass = useRef(new WeakMap<CardNode, { src: unknown; out: CardNode }>()).current
   const nodes = useMemo(() => {
     const base = hidden ? page.layout.filter((n) => n !== hidden) : page.layout
     // Bindings always resolve — against empty maps when there is no snapshot
@@ -100,13 +120,23 @@ export function CardGrid({
     // (fast path inside), so memoized cells and signatures survive.
     // Runtime-owned [data] sources first: a refresh just swaps the snapshot.
     const sources = data ?? EMPTY
-    const state = spec.state ?? EMPTY
-    return base.map((n) => resolveStateBindings(resolveDataBindings(n, sources), state))
-  }, [page.layout, spec.state, hidden, data])
+    return base.map((n) => {
+      const hit = dataPass.get(n)
+      let resolved: CardNode
+      if (hit !== undefined && hit.src === sources) resolved = hit.out
+      else {
+        resolved = resolveDataBindings(n, sources)
+        dataPass.set(n, { src: sources, out: resolved })
+      }
+      return resolveStateBindings(resolved, state)
+    })
+  }, [page.layout, hidden, data, state, dataPass])
   const placed = useMemo(() => placeNodes(nodes, bp), [nodes, bp])
   // Keyed by the key list, not the state object: a local write changes values,
   // not keys, and must not re-render every field that reads the set.
-  const keyList = JSON.stringify(Object.keys(spec.state ?? EMPTY))
+  const keyList = JSON.stringify([
+    ...new Set([...Object.keys(spec.state ?? EMPTY), ...Object.keys(live)])
+  ])
   const stateKeys = useMemo(() => new Set<string>(JSON.parse(keyList) as string[]), [keyList])
 
   return (
