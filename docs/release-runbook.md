@@ -29,6 +29,10 @@ gh release edit v<version> --draft=false
 (or "Publish release" in the GitHub UI.) **No other path**: no script, no
 manual `gh release create` — the pipeline's draft is the release candidate.
 
+게시는 `gh release edit --draft=false`를 명시한 **한 경로로만** 한다. 초안 본문 편집(`--notes-file`)은 게시가 아니다. 게시 직전·직후 `isDraft`를 확인하고 **실행자·시각**을 기록한다.
+
+초안 본문은 **릴리스 생성 전에** 확정하는 편을 권장한다(게시 창 구간의 편집 최소화).
+
 ## Release-candidate checklist (on the draft's own artifacts)
 
 - [ ] the signed release APK installs on a device
