@@ -22,8 +22,11 @@
 #
 # Usage: scripts/assert-apk-not-debuggable.sh <apk> [expected-package]
 #        expected-package defaults to ui.domino.runtime
-# Passes with:  "release APK is not debuggable" and exit 0
-# Fails with:   a ::error line and exit 1 (or a usage/IO error exit 2)
+# Exit codes (pinned by scripts/gates-selftest.sh):
+#   0  release APK is not debuggable
+#   1  the APK is debuggable (a debug build wearing a release name)
+#   2  usage/IO error, or the file is not the APK this gate was pointed at
+#      (aapt failed, no package: line, or an unexpected package)
 set -euo pipefail
 
 APK="${1:-}"
@@ -50,16 +53,16 @@ fi
 if ! BADGING="$("$AAPT" dump badging "$APK" 2>&1)"; then
   echo "$BADGING"
   echo "::error::aapt dump badging failed on $APK — not an APK (or unreadable), so it cannot be cleared as a release build."
-  exit 1
+  exit 2
 fi
 PKG="$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)"
 if [ -z "$PKG" ]; then
   echo "::error::aapt badging output for $APK has no package: line — not an APK, so it cannot be cleared as a release build."
-  exit 1
+  exit 2
 fi
 if [ "$PKG" != "$EXPECTED_PACKAGE" ]; then
   echo "::error::APK $APK declares package '$PKG', expected '$EXPECTED_PACKAGE' — wrong file reached the release gate."
-  exit 1
+  exit 2
 fi
 
 if printf '%s\n' "$BADGING" | grep -q '^application-debuggable'; then
