@@ -371,7 +371,7 @@ export function PageGraphDialog({
     >
       <Modal.Container size="lg" placement="center" scroll="inside">
         <Modal.Dialog aria-label={t('graph.title')}>
-          <Modal.CloseTrigger />
+          <Modal.CloseTrigger aria-label={t('common.close')} />
           <Modal.Header>
             <Modal.Heading>{t('graph.title')}</Modal.Heading>
             <p className="text-sm text-muted">

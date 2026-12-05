@@ -42,3 +42,47 @@ export function humanLlmError(
   if (/^LLM request failed:/.test(raw)) return { message: t('rt.errLlmGeneric'), detail: raw }
   return { message: raw }
 }
+
+/**
+ * One localized sentence for a fetch that never got an answer, or null when
+ * nothing here matches (the caller keeps its own generic wording).
+ *
+ * A transport TypeError ("Failed to fetch", Safari's "Load failed") is the
+ * browser's whole story — shown verbatim it reads as a crash. What the user
+ * needs is what was blocked and what to do: an http target from an https
+ * page is the mixed-content block (needs an https address), a dead or
+ * unreachable server is a connectivity problem. The raw message still goes
+ * to the console as developer detail — never onto the banner.
+ *
+ * `env` is a test seam; live callers leave it out and get the real location
+ * and connectivity.
+ */
+export function humanFetchError(
+  err: unknown,
+  target: string,
+  t: (key: string, params?: Record<string, string | number>) => string,
+  env?: { pageProtocol?: string; online?: boolean }
+): string | null {
+  const e = err as { name?: string; message?: string } | null
+  const name = e?.name ?? ''
+  const msg = e?.message ?? String(err)
+  const pageProtocol =
+    env?.pageProtocol ?? (typeof location === 'object' ? location.protocol : 'http:')
+  const online = env?.online ?? (typeof navigator === 'object' ? navigator.onLine !== false : true)
+  let targetProtocol = ''
+  try {
+    targetProtocol = new URL(target).protocol
+  } catch {
+    /* unparseable target: nothing scheme-specific to say */
+  }
+  if (name === 'TimeoutError' || /timeout|timed out/i.test(msg)) return t('net.timeout')
+  if (!online) return t('net.offline')
+  if (pageProtocol === 'https:' && targetProtocol === 'http:') return t('net.httpBlocked')
+  // The shapes a blocked or unreachable fetch surfaces as across engines
+  // (Chromium/Safari/WebView agree on the TypeError; relay aborts land here too).
+  if (/Failed to fetch|Load failed|NetworkError|Network request failed/i.test(`${name} ${msg}`))
+    return t('net.cannotConnect')
+  if (/ERR_(NETWORK|INTERNET|NAME|ADDRESS|CONNECTION|SOCKET|PROXY)_/i.test(msg))
+    return t('net.cannotConnect')
+  return null
+}

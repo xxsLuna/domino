@@ -9,6 +9,7 @@ import {
   Input,
   Paragraph,
   RadioGroup,
+  SearchField,
   Select,
   Switch,
   Textarea,
@@ -37,6 +38,7 @@ setTranslator((key, params) => {
     'ui.empty.noData': 'No data',
     'ui.empty.noItems': 'No items',
     'ui.progress': 'Progress',
+    'ui.searchClear': '검색 지우기',
     'common.cancel': '취소',
     'common.close': 'Dismiss'
   }
@@ -106,6 +108,20 @@ describe('form controls carry their label as their name', () => {
     const search = attrsOf(render(Input, { name: 'q', placeholder: 'Find…' }), 'input')
     expect(search['aria-label']).toBe('Find…')
     expect(attrsOf(render(Checkbox, { name: 'agree' }), 'input')['aria-label']).toBe('agree')
+  })
+
+  it('names the search clear control in the UI language (HeroUI ships "Close")', () => {
+    const html = render(SearchField, { label: 'Stage' })
+    expect(html).toContain('aria-label="검색 지우기"')
+    expect(html).not.toMatch(/aria-label="Close"/)
+  })
+
+  it('gives a state stepper its enlarged-hit-area markers', () => {
+    const stepper = render(Button, { text: '−', stateKey: 'qty', delta: -1 })
+    expect(stepper).toContain('hit-44')
+    expect(stepper).toContain('state-step')
+    // a plain button draws exactly as before
+    expect(render(Button, { text: 'Save' })).not.toContain('hit-44')
   })
 })
 

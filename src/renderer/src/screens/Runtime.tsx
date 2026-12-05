@@ -227,7 +227,7 @@ import { resolvePageId } from '@core/pageLinks'
 import { getCachedText } from '@core/session/registry'
 import { isModalPresentation } from '@core/ui/presentation'
 import { loadDominoText, type LoadedDomino } from '../loadDomino'
-import { humanLlmError, type BannerError } from '../llmError'
+import { humanFetchError, humanLlmError, type BannerError } from '../llmError'
 import { useBackHandler } from '../backStack'
 import { dominoSaveFailureMessage, saveDominoFile } from '../exportDomino'
 import { buildAppExport } from '../exportEmbed'
@@ -1924,6 +1924,15 @@ export function Runtime({
                     ...(landedAt !== undefined ? { replaceAt: landedAt } : {})
                   })
                   landedAt = session.index
+                  // A form submit that lands on a DIFFERENT page is a save
+                  // that finished and stepped back to the list — the created
+                  // Alert can sit above the fold, so a quiet status toast
+                  // closes the loop (the result toast is role=status).
+                  if (landedPress?.event === 'submit' && merged.page !== landedPress.from)
+                    armResultToast(
+                      { kind: 'notice', text: t('rt.toastSaved'), target: null },
+                      3_000
+                    )
                   if (cacheKey) {
                     toCache = { key: cacheKey, spec: merged, landed: merged.page, edit: false }
                   }
@@ -2140,6 +2149,7 @@ export function Runtime({
       apiRuntime,
       appMapLines,
       armEditFade,
+      armResultToast,
       cancelGauge,
       clearEditHighlight,
       config,
@@ -3506,12 +3516,15 @@ export function Runtime({
         loginBusyRef.current = false
         setStreaming(false)
         // A refused backend address gets the sentence the policy module wrote,
-        // not a raw network error the user can't read.
+        // not a raw network error the user can't read — and the same goes for
+        // a transport failure ("Failed to fetch" is not a user-facing verb).
         setError({
           message:
             err instanceof TargetBlockedError
               ? t('net.blockedTarget', { url: err.target, why: err.why })
-              : t('rt.loginFail', { msg: (err as Error).message })
+              : t('rt.loginFail', {
+                  msg: humanFetchError(err, domino.auth.loginEndpoint ?? '', t) ?? String((err as Error).message)
+                })
         })
       }
     },
@@ -4059,6 +4072,8 @@ export function Runtime({
     async (decl: ActionDecl, e: ActionEvent, pageId: string): Promise<void> => {
       const label = actionLabel(currentSpecRef.current, e.nodeId, e.nodeId)
       let gotoTarget: string | null = null
+      /** A write landed this action: a goto it answers is a save returning to the list. */
+      let wrote = false
       for (const step of decl.steps) {
         if (step.kind === 'set') {
           const raw = e.data?.[step.formField]
@@ -4134,7 +4149,10 @@ export function Runtime({
             return
           }
           // A write landed: the lists it changed refetch (bound cells update).
-          if (step.method !== 'GET') invalidateAfterWrite(path)
+          if (step.method !== 'GET') {
+            wrote = true
+            invalidateAfterWrite(path)
+          }
         } else {
           const known = knownRef.current
           const resolved = known ? resolvePageId(navRef.current, known.pages, step.page) : null
@@ -4147,6 +4165,10 @@ export function Runtime({
             recordGraphEdge({ from: pageId, to: resolved, action: e.nodeId, label, kind: 'action' })
             interruptTurn()
             finalizeSpec({ ...cs, page: resolved }, null)
+            // The action wrote to the backend and this goto returns to the
+            // list it changed: same save-done notice a submit turn gets.
+            if (wrote && resolved !== pageId)
+              armResultToast({ kind: 'notice', text: t('rt.toastSaved'), target: null }, 3_000)
             return
           }
           gotoTarget = step.page
@@ -5626,7 +5648,7 @@ export function Runtime({
       >
         <Modal.Container size="sm" placement="center">
           <Modal.Dialog aria-label={t('rt.editTitle')}>
-            <Modal.CloseTrigger />
+            <Modal.CloseTrigger aria-label={t('common.close')} />
             <Modal.Header>
               <Modal.Heading>{t('rt.editTitle')}</Modal.Heading>
               <p className="text-sm text-muted">{t('rt.editDesc')}</p>
@@ -5707,7 +5729,7 @@ export function Runtime({
       >
         <Modal.Container size="sm" placement="center">
           <Modal.Dialog aria-label={t('rt.export')}>
-            <Modal.CloseTrigger />
+            <Modal.CloseTrigger aria-label={t('common.close')} />
             <Modal.Header>
               <Modal.Heading>{t('rt.exportTitle')}</Modal.Heading>
               <p className="text-sm text-muted">{t('rt.exportDesc')}</p>
@@ -5742,7 +5764,7 @@ export function Runtime({
       >
         <Modal.Container size="md" placement="center" scroll="inside">
           <Modal.Dialog aria-label={t('rt.diagnostics')}>
-            <Modal.CloseTrigger />
+            <Modal.CloseTrigger aria-label={t('common.close')} />
             <Modal.Header>
               <Modal.Heading>{t('rt.diagnostics')}</Modal.Heading>
               <p className="text-sm text-muted">{t('rt.diagnosticsDesc')}</p>
@@ -5771,7 +5793,7 @@ export function Runtime({
       >
         <Modal.Container size="sm" placement="top" scroll="inside">
           <Modal.Dialog aria-label={t('rt.palette')}>
-            <Modal.CloseTrigger />
+            <Modal.CloseTrigger aria-label={t('common.close')} />
             <Modal.Body className="flex flex-col gap-2">
               <input
                 className="w-full rounded-lg border border-[var(--separator)] bg-transparent px-3 py-2 text-sm outline-none focus:border-[var(--accent)]"
@@ -5837,7 +5859,7 @@ export function Runtime({
         >
           <Modal.Container size="lg" placement={sheetWide ? 'center' : 'bottom'} scroll="inside">
             <Modal.Dialog aria-label={shownPage.name}>
-              <Modal.CloseTrigger />
+              <Modal.CloseTrigger aria-label={t('common.close')} />
               <Modal.Header>
                 <Modal.Heading>{shownPage.name}</Modal.Heading>
               </Modal.Header>
@@ -6117,6 +6139,7 @@ export function Runtime({
             isIconOnly
             size="sm"
             variant="ghost"
+            className="hit-44"
             aria-label={t('rt.historyClose')}
             onPress={() => setHistoryOpen(false)}
           >

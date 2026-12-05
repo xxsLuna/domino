@@ -407,7 +407,7 @@ export function Settings({
     <Modal.Backdrop isOpen onOpenChange={(open) => !open && onClose()} variant="blur">
       <Modal.Container size="md" placement="auto" scroll="inside">
         <Modal.Dialog aria-label={t('common.settings')}>
-          <Modal.CloseTrigger />
+          <Modal.CloseTrigger aria-label={t('common.close')} />
           <Modal.Header>
             <Modal.Heading>{t('common.settings')}</Modal.Heading>
             <p className="text-sm text-muted">

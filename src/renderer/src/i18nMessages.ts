@@ -390,7 +390,13 @@ const ko = {
   'load.parseFail': '{name}을(를) 해석하지 못했습니다:\n{detail}',
   'load.parseLine': '{line}행: {msg}',
   'load.parseMore': '…그 외 {n}건 — 전체 목록은 파일 진단에서 볼 수 있습니다',
-  'net.blockedTarget': '보안 정책이 이 주소를 막았습니다: {url} — {why}'
+  'net.blockedTarget': '보안 정책이 이 주소를 막았습니다: {url} — {why}',
+  'net.timeout': '서버가 응답하지 않아 대기 시간을 초과했습니다 — 잠시 후 다시 시도해 주세요.',
+  'net.offline': '네트워크에 연결할 수 없습니다 — 연결 상태를 확인해 주세요.',
+  'net.httpBlocked': '이 페이지(https)는 http 주소를 차단합니다 — https 주소를 사용해 주세요.',
+  'net.cannotConnect': '서버에 연결할 수 없습니다 — 주소와 네트워크를 확인해 주세요.',
+  'ui.searchClear': '검색 지우기',
+  'rt.toastSaved': '저장했습니다'
 } as const
 
 export type MessageKey = keyof typeof ko
@@ -782,7 +788,13 @@ const en: Record<MessageKey, string> = {
   'load.parseFail': 'Could not parse {name}:\n{detail}',
   'load.parseLine': 'line {line}: {msg}',
   'load.parseMore': '… and {n} more — the file diagnostics dialog lists them all',
-  'net.blockedTarget': 'Security policy refused this target: {url} — {why}'
+  'net.blockedTarget': 'Security policy refused this target: {url} — {why}',
+  'net.timeout': 'The server did not answer in time — try again shortly.',
+  'net.offline': 'No network connection — check your connection.',
+  'net.httpBlocked': 'This page (https) blocks plain http — use an https address.',
+  'net.cannotConnect': 'The server could not be reached — check the address and your network.',
+  'ui.searchClear': 'Clear search',
+  'rt.toastSaved': 'Saved'
 }
 
 const zh: Record<MessageKey, string> = {
@@ -1154,7 +1166,13 @@ const zh: Record<MessageKey, string> = {
   'load.parseFail': '无法解析 {name}：\n{detail}',
   'load.parseLine': '第 {line} 行：{msg}',
   'load.parseMore': '…另有 {n} 条 —— 完整列表请见文件诊断',
-  'net.blockedTarget': '安全策略拒绝了该目标：{url} — {why}'
+  'net.blockedTarget': '安全策略拒绝了该目标：{url} — {why}',
+  'net.timeout': '服务器响应超时 — 请稍后重试。',
+  'net.offline': '无法连接网络 — 请检查网络连接。',
+  'net.httpBlocked': '此页面 (https) 拦截了 http — 请使用 https 地址。',
+  'net.cannotConnect': '无法连接到服务器 — 请检查地址和网络。',
+  'ui.searchClear': '清除搜索',
+  'rt.toastSaved': '已保存'
 }
 
 const ja: Record<MessageKey, string> = {
@@ -1540,7 +1558,13 @@ const ja: Record<MessageKey, string> = {
   'load.parseFail': '{name} を解析できませんでした：\n{detail}',
   'load.parseLine': '{line} 行：{msg}',
   'load.parseMore': '…ほか {n} 件 — 一覧はファイル診断にあります',
-  'net.blockedTarget': 'セキュリティポリシーがこの対象を拒否しました：{url} — {why}'
+  'net.blockedTarget': 'セキュリティポリシーがこの対象を拒否しました：{url} — {why}',
+  'net.timeout': 'サーバーが時間内に応答しませんでした — しばらくして再試行してください。',
+  'net.offline': 'ネットワークに接続できません — 接続を確認してください。',
+  'net.httpBlocked': 'このページ(https)は http をブロックします — https アドレスを使ってください。',
+  'net.cannotConnect': 'サーバーに接続できません — アドレスとネットワークを確認してください。',
+  'ui.searchClear': '検索をクリア',
+  'rt.toastSaved': '保存しました'
 }
 
 const ru: Record<MessageKey, string> = {
@@ -1930,7 +1954,13 @@ const ru: Record<MessageKey, string> = {
   'load.parseFail': 'Не удалось разобрать {name}:\n{detail}',
   'load.parseLine': 'строка {line}: {msg}',
   'load.parseMore': '…и ещё {n} — полный список в диагностике файла',
-  'net.blockedTarget': 'Политика безопасности запретила этот адрес: {url} — {why}'
+  'net.blockedTarget': 'Политика безопасности запретила этот адрес: {url} — {why}',
+  'net.timeout': 'Сервер не ответил вовремя — попробуйте чуть позже.',
+  'net.offline': 'Нет подключения к сети — проверьте соединение.',
+  'net.httpBlocked': 'Эта страница (https) блокирует http — используйте https-адрес.',
+  'net.cannotConnect': 'Не удалось связаться с сервером — проверьте адрес и сеть.',
+  'ui.searchClear': 'Очистить поиск',
+  'rt.toastSaved': 'Сохранено'
 }
 
 export const MESSAGES: Record<Lang, Dict> = {
