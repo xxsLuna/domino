@@ -227,7 +227,19 @@ jobs:
           fi
           shopt -s nullglob
           FILES=(dist-release/*.dmg dist-release/*.zip dist-release/*.exe dist-release/*.AppImage dist-release/*.deb dist-release/*.apk)
+          # A missing artifact used to be silently dropped by nullglob, so the
+          # release could be created with ZERO assets and become Latest — the
+          # updater's pickAsset would find nothing and every user would see
+          # "no update". The glob may shrink; the expectation cannot: dmg,
+          # zip, exe, AppImage, deb, apk — six. (This is a draft anyway: only
+          # a deliberate `gh release edit --draft=false` makes it Latest, and
+          # a zero-asset draft can never reach users at all.)
+          if [ "${#FILES[@]}" != 6 ]; then
+            echo "::error::expected 6 release assets, found ${#FILES[@]}"
+            exit 1
+          fi
           ls -l "${FILES[@]}"
+          echo "release assets verified: count=6 (dmg zip exe AppImage deb apk)"
           gh release create "$TAG" "${FILES[@]}" \
             --draft \
             --target "$GITHUB_SHA" \

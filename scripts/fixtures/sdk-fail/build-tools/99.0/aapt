@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Stand-in for an aapt that always fails with a message on stderr (reviewer
+# fixture A5): proves the gate does not read "could not parse" as "not
+# debuggable". The gate must surface this line, not swallow it.
+echo "aapt: error: failed to open test.apk" >&2
+exit 1

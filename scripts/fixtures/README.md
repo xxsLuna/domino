@@ -11,6 +11,9 @@ same way if a gate ever needs a new one.
 | `debuggable.apk` | a real APK, package `ui.domino.runtime`, `android:debuggable="true"` (positive control: the gates must catch it) |
 | `release-shape.apk` | a real APK, package `ui.domino.runtime`, NOT debuggable (release-shape pass; unsigned, so signing is checked via the `APKSIGNER_BIN` seam instead) |
 | `wrong-package.apk` | a real APK declaring `com.wrong.app` (also debuggable, but the package gate fires first) |
+| `truncated.apk` | the first 100 bytes of `release-shape.apk` — a torn download must fail the gate, not pass it |
+| `logcat-secret.log` | the reviewer's five leak lines (Basic, Bearer JWT, x-api-key, `gho_`, `sk-`) for the smoke masking rows |
+| `sdk-fail/build-tools/99.0/aapt` | a fake SDK whose aapt writes stderr and exits 1 — the gate must surface the error and exit 2, not swallow it |
 
 Rebuild recipe (from this directory):
 
