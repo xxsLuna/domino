@@ -320,6 +320,32 @@ describe('streamView under id churn', () => {
     expect(log).toHaveBeenCalledWith(expect.stringContaining('reorder=0 reorder_undetectable=2'))
   })
 
+  it('a text-less slot stays undetectable beside a flagged reorder', () => {
+    // One churn, both verdicts on one line: the moved LeadCard text says
+    // reorder, the ImageCard has no text to speak — a props-JSON fallback
+    // would have "compared" it and shrunk the count, so it must land in
+    // reorder_undetectable instead. The streaming tail (the second LeadCard)
+    // is not a matched slot yet and is counted by neither.
+    const mixed = spec('leads', [
+      cn('ImageCard', 'o3', 0, { src: '/a.png' }),
+      cn('LeadCard', 'o1', 1, { text: 'A' }),
+      cn('LeadCard', 'o2', 2, { text: 'B' })
+    ])
+    // A one-id stream is no churn signal: this only re-arms the probe.
+    streamView(mixed, spec('leads', [cn('ImageCard', 'o3', 0, { src: '/a.png' })]))
+    log.mockClear()
+    streamView(
+      mixed,
+      spec('leads', [
+        cn('ImageCard', 'n3', 0, { src: '/b.png' }),
+        cn('LeadCard', 'n1', 1, { text: 'B' }),
+        cn('LeadCard', 'n2', 2, { text: 'A' })
+      ])
+    )
+    expect(log).toHaveBeenCalledTimes(1)
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('reorder=1 reorder_undetectable=1'))
+  })
+
   it('re-reports a churn episode that outlives the two-second throttle', () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(1_000)
     try {
