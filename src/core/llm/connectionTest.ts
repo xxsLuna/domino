@@ -103,17 +103,53 @@ export type KeyTestResult = KeyTestSuccess | KeyTestFailure
 const TEST_PROMPT = 'Reply with just: ok'
 
 /**
+ * Hard deadline for one connection test. A provider that accepts the request
+ * and then goes silent must not leave the settings screen spinning: the test
+ * aborts at the deadline and reports it as the timeout class. Well below the
+ * real-turn timeouts (LLM_TIMEOUT_MS / the idle window), because a check
+ * asked from the UI owes the user an answer, not patience.
+ */
+export const KEY_TEST_TIMEOUT_MS = 10_000
+
+/**
+ * A press this soon after a finished run is the same press again (double-tap
+ * on glass): ignored, so one intent never spends two billed requests.
+ */
+export const KEY_TEST_TAP_COOLDOWN_MS = 1_000
+
+/** Whether a press at `now` lands inside the cooldown after `lastEndAt`. */
+export function testCooldownBlocked(lastEndAt: number, now: number): boolean {
+  return lastEndAt > 0 && now - lastEndAt < KEY_TEST_TAP_COOLDOWN_MS
+}
+
+/**
+ * What a verdict was earned against: provider, endpoint, model and key.
+ * Any change here makes a previous verdict stale — the UI shows the result
+ * only while the draft still matches the identity it was produced for, so a
+ * re-typed key or a switched model reads as not-yet-checked instead of
+ * falsely green. In-memory comparison only; the key rides along but is never
+ * rendered or logged.
+ */
+export function keyTestIdentity(
+  config: Pick<LLMConfig, 'provider' | 'baseUrl' | 'model' | 'apiKey'>
+): string {
+  return JSON.stringify([config.provider, config.baseUrl ?? '', config.model, config.apiKey ?? ''])
+}
+
+/**
  * Send ONE minimal chat request through the provider's real adapter and
  * report what came back. Success is the first streamed token (or a clean
  * end of stream); the response is cut short there so a test costs a few
  * tokens. Non-2xx statuses and network faults reach us as LLMRequestError
- * from the shared stream plumbing and are classified, never dumped.
- * A same-origin base URL (no key needed — the dev proxy injects one) tests
- * the same way.
+ * from the shared stream plumbing and are classified, never dumped. A
+ * provider that accepts the request and stays silent is aborted at
+ * `timeoutMs` and reported as the timeout class. A same-origin base URL
+ * (no key needed — the dev proxy injects one) tests the same way.
  */
 export async function testLlmConnection(
   config: LLMConfig,
-  now: () => number = Date.now
+  now: () => number = Date.now,
+  timeoutMs: number = KEY_TEST_TIMEOUT_MS
 ): Promise<KeyTestResult> {
   const started = now()
   const redact = (text: string): string =>
@@ -124,6 +160,14 @@ export async function testLlmConnection(
     detail: redact(err instanceof Error ? err.message : String(err)).slice(0, 300),
     at: now()
   })
+  const ctl = new AbortController()
+  const timer = setTimeout(
+    () =>
+      ctl.abort(
+        new LLMRequestError(`LLM connection test timed out after ${Math.round(timeoutMs / 1000)}s`)
+      ),
+    timeoutMs
+  )
   // The test must not re-ask an overloaded provider (retry lives inside the
   // adapter's withRetry only before the first item, so one attempt on every
   // permanent failure; a blip just fails the test, which is the honest answer).
@@ -132,7 +176,8 @@ export async function testLlmConnection(
     const adapter = createAdapter(testConfig)
     for await (const delta of adapter.chat({
       messages: [{ role: 'user', content: TEST_PROMPT }],
-      temperature: 0
+      temperature: 0,
+      signal: ctl.signal
     })) {
       if (delta.type === 'text' || delta.type === 'done') {
         return { ok: true, model: config.model, latencyMs: Math.max(0, now() - started), at: now() }
@@ -146,6 +191,13 @@ export async function testLlmConnection(
     // accepted the authenticated request.
     return { ok: true, model: config.model, latencyMs: Math.max(0, now() - started), at: now() }
   } catch (err) {
+    // The deadline's abort reason is an LLMRequestError and must report as
+    // the timeout verdict even when the transport hands back a plain
+    // AbortError instead of the reason; anything else classifies as usual.
+    if (ctl.signal.aborted && ctl.signal.reason instanceof LLMRequestError)
+      return fail(ctl.signal.reason)
     return fail(err)
+  } finally {
+    clearTimeout(timer)
   }
 }

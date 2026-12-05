@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { setHttpFetch } from '../net'
-import { classifyLlmError, keyFormat, testLlmConnection } from './connectionTest'
+import { classifyLlmError, keyFormat, keyTestIdentity, testCooldownBlocked, testLlmConnection } from './connectionTest'
 import { LLMRequestError } from './retry'
 import { LLMStallError } from './sse'
 import type { LLMConfig } from './types'
@@ -155,5 +155,59 @@ describe('testLlmConnection', () => {
     const res = await testLlmConnection(CFG)
     expect(res.ok).toBe(false)
     if (!res.ok) expect(res.errorClass).toBe('rate_limit')
+  })
+
+  it('aborts a silent provider at the deadline and reports timeout', async () => {
+    // A server that accepts the request and never answers: fetch settles only
+    // when the test's own deadline aborts it.
+    setHttpFetch(
+      () =>
+        new Promise<Response>(() => {
+          /* never resolves; the abort race in openStream releases the caller */
+        })
+    )
+    const res = await testLlmConnection(CFG, Date.now, 150)
+    expect(res.ok).toBe(false)
+    if (!res.ok) {
+      expect(res.errorClass).toBe('timeout')
+      expect(res.detail).toContain('timed out')
+      expect(res.detail).not.toContain('sk-secret-value')
+    }
+  })
+
+  it('redacts the key even when the provider echoes it back in full', async () => {
+    stubFetch(
+      () =>
+        new Response(
+          '{"error":{"message":"API key sk-secret-value from header Authorization: Bearer sk-secret-value has no access to model gpt-4o-mini"}}',
+          { status: 403 }
+        )
+    )
+    const res = await testLlmConnection(CFG)
+    expect(res.ok).toBe(false)
+    if (!res.ok) {
+      expect(res.errorClass).toBe('auth')
+      expect(res.detail).not.toContain('sk-secret-value')
+      expect(res.detail.match(/\[key\]/g)).toHaveLength(2)
+    }
+  })
+})
+
+describe('connection test anti-hammers', () => {
+  it('ignores a press inside the cooldown after a finished run', () => {
+    expect(testCooldownBlocked(0, 5_000)).toBe(false) // nothing has run yet
+    expect(testCooldownBlocked(5_000, 5_400)).toBe(true) // second tap of a double-tap
+    expect(testCooldownBlocked(5_000, 5_999)).toBe(true) // still inside the window
+    expect(testCooldownBlocked(5_000, 6_000)).toBe(false) // a fresh intent
+  })
+
+  it('ties a verdict to the exact config it was earned against', () => {
+    expect(keyTestIdentity(CFG)).toBe(keyTestIdentity({ ...CFG }))
+    expect(keyTestIdentity({ ...CFG, apiKey: 'sk-other-value' })).not.toBe(keyTestIdentity(CFG))
+    expect(keyTestIdentity({ ...CFG, model: 'gpt-4o' })).not.toBe(keyTestIdentity(CFG))
+    expect(keyTestIdentity({ ...CFG, baseUrl: 'https://other.test/v1' })).not.toBe(
+      keyTestIdentity(CFG)
+    )
+    expect(keyTestIdentity({ ...CFG, provider: 'anthropic' })).not.toBe(keyTestIdentity(CFG))
   })
 })

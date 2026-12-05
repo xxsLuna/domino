@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   Button,
   Description,
@@ -14,6 +14,8 @@ import {
 import { PROVIDER_META, type LLMConfig, type ProviderId } from '@core/llm/types'
 import {
   keyFormat,
+  keyTestIdentity,
+  testCooldownBlocked,
   testLlmConnection,
   type KeyFormat,
   type KeyTestErrorClass,
@@ -222,6 +224,12 @@ export function Settings({
   // Only the verdict is kept — the key itself never renders or logs.
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<KeyTestResult | null>(null)
+  // The verdict belongs to the config it was earned against: edit the key,
+  // switch provider, model or URL and the result (and "last checked") reads
+  // as not-yet-checked instead of falsely green for the new value.
+  const [testedIdentity, setTestedIdentity] = useState<string | null>(null)
+  // When the last run finished; a press right after it is the same tap again.
+  const lastTestEndRef = useRef(0)
   // Per-domino override: independent draft so saving the global tab never
   // accidentally rewrites the override (and vice versa).
   const [useOverride, setUseOverride] = useState(false)
@@ -333,19 +341,30 @@ export function Settings({
   const savedKey = keyFormat(config.apiKey)
 
   const runKeyTest = async (): Promise<void> => {
+    // The button is disabled while running; this catches the second tap of a
+    // double-tap landing just after the run finished, so one intent never
+    // spends two billed requests.
+    if (testing || testCooldownBlocked(lastTestEndRef.current, Date.now())) return
     setTesting(true)
     setTestResult(null)
+    const identity = keyTestIdentity(draft)
     try {
       const res = await testLlmConnection(draft)
       setTestResult(res)
+      setTestedIdentity(identity)
       // The one log line this feature has: status, provider, error class.
       console.info(
         `[key-test] provider=${draft.provider} ${res.ok ? 'ok' : `fail:${res.errorClass}`}`
       )
     } finally {
+      lastTestEndRef.current = Date.now()
       setTesting(false)
     }
   }
+  // Show the verdict only while the draft still matches what it tested; any
+  // key/provider/model/URL edit drops it (and the "last checked" stamp).
+  const shownResult =
+    testResult && testedIdentity === keyTestIdentity(draft) ? testResult : null
 
   // One warning block, shown wherever a key is saved. Desktop only (the
   // status query answers null elsewhere): without an OS keyring a saved key
@@ -529,25 +548,25 @@ export function Settings({
               <Button size="sm" variant="secondary" isDisabled={testing} onPress={() => void runKeyTest()}>
                 {testing ? t('set.keyTesting') : t('set.keyTest')}
               </Button>
-              {testResult ? (
+              {shownResult ? (
                 <span className="ms-auto text-xs text-muted">
-                  {t('set.keyTestChecked', { when: fmtWhen(testResult.at) })}
+                  {t('set.keyTestChecked', { when: fmtWhen(shownResult.at) })}
                 </span>
               ) : null}
             </div>
-            {testResult ? (
-              testResult.ok ? (
+            {shownResult ? (
+              shownResult.ok ? (
                 <p className="-mt-1 flex items-center gap-1 text-xs text-success" role="status">
                   <Icon name="check" size={12} />
-                  {t('set.keyTestOk', { model: testResult.model, ms: testResult.latencyMs })}
+                  {t('set.keyTestOk', { model: shownResult.model, ms: shownResult.latencyMs })}
                 </p>
               ) : (
                 <div className="-mt-1 flex flex-col gap-0.5" role="alert">
                   <p className="flex items-start gap-1 text-xs text-danger">
                     <Icon name="alert" size={12} />
-                    <span>{t(KEY_TEST_FAIL[testResult.errorClass])}</span>
+                    <span>{t(KEY_TEST_FAIL[shownResult.errorClass])}</span>
                   </p>
-                  <p className="ps-4 text-[11px] break-all text-muted">{testResult.detail}</p>
+                  <p className="ps-4 text-[11px] break-all text-muted">{shownResult.detail}</p>
                 </div>
               )
             ) : null}
