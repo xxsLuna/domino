@@ -80,6 +80,19 @@ export function isPrivateHost(hostname: string): boolean {
   return classifyHost(hostname) !== 'public'
 }
 
+/**
+ * The device-log form of a host: anything the fence reads as private —
+ * loopback, RFC1918 (10./172.16–31./192.168.), link-local, CGNAT, ULA,
+ * `.local`/`.internal` names — collapses to `lan-host`, because a phone log
+ * must not disclose where on the user's network the provider lives. A public
+ * provider host (api.openai.com…) passes through; the port is dropped, as it
+ * adds nothing a log needs. The Java plugin's `maskHost` mirrors this rule.
+ */
+export function logSafeHost(hostWithPort: string): string {
+  const host = hostWithPort.replace(/:\d+$/, '')
+  return isPrivateHost(host) ? 'lan-host' : host
+}
+
 /** RFC1918 (v4) and unique-local (fc00::/7): a LAN backend — allowed for `base_url`. */
 export function isRfc1918Host(hostname: string): boolean {
   return classifyHost(hostname) === 'rfc1918'

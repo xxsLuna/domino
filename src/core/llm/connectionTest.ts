@@ -1,3 +1,4 @@
+import { REDACTED, redactSecrets } from '../security/redact'
 import { createAdapter } from './index'
 import { LLMRequestError } from './retry'
 import { LLMStallError } from './sse'
@@ -40,13 +41,7 @@ export function keyFormat(apiKey: string | undefined | null): KeyFormat {
 
 /** The failure kinds a connection test names; each maps to one UI sentence. */
 export type KeyTestErrorClass =
-  | 'auth'
-  | 'model'
-  | 'network'
-  | 'rate_limit'
-  | 'server'
-  | 'timeout'
-  | 'unknown'
+  'auth' | 'model' | 'network' | 'rate_limit' | 'server' | 'timeout' | 'unknown'
 
 /**
  * Name one provider failure. Status first (what the provider said), message
@@ -75,7 +70,11 @@ export function classifyLlmError(err: unknown): KeyTestErrorClass {
   if (status !== undefined && status >= 500) return 'server'
   if (err instanceof LLMStallError) return 'timeout'
   if (/timed out|timeout/i.test(message)) return 'timeout'
-  if (/network error|failed to (fetch|execute)|networkerror|err_(connection|name)_not_resolved|econnrefused|econnreset|enotfound|load failed/i.test(message))
+  if (
+    /network error|failed to (fetch|execute)|networkerror|err_(connection|name)_not_resolved|econnrefused|econnreset|enotfound|load failed/i.test(
+      message
+    )
+  )
     return 'network'
   return 'unknown'
 }
@@ -152,8 +151,11 @@ export async function testLlmConnection(
   timeoutMs: number = KEY_TEST_TIMEOUT_MS
 ): Promise<KeyTestResult> {
   const started = now()
+  // Exact match first (the cheap pass for the key we hold), then the
+  // shape-based redactor: a provider that echoes a different key — an
+  // older saved one, a gateway's own — must not reach the detail row raw.
   const redact = (text: string): string =>
-    config.apiKey ? text.split(config.apiKey).join('[key]') : text
+    redactSecrets(config.apiKey ? text.split(config.apiKey).join(REDACTED) : text)
   const fail = (err: unknown): KeyTestFailure => ({
     ok: false,
     errorClass: classifyLlmError(err),

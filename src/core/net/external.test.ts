@@ -11,6 +11,7 @@ import {
   isLoopbackHost,
   isPrivateHost,
   isRfc1918Host,
+  logSafeHost,
   remoteTargetError
 } from './external'
 
@@ -218,5 +219,28 @@ describe('remoteTargetError (public policy + the loopback-http carve-out)', () =
     expect(remoteTargetError(url('https://169.254.169.254/'))).toContain('link-local')
     expect(remoteTargetError(url('http://169.254.169.254/'))).not.toBeNull()
     expect(remoteTargetError(url('https://u@host.example/x'))).toContain('credentials')
+  })
+})
+
+describe('logSafeHost (device-log host masking)', () => {
+  it('collapses every private range and local name to lan-host', () => {
+    expect(logSafeHost('10.1.2.3:11434')).toBe('lan-host')
+    expect(logSafeHost('172.16.0.9')).toBe('lan-host')
+    expect(logSafeHost('172.31.255.255')).toBe('lan-host')
+    expect(logSafeHost('192.168.1.5:8080')).toBe('lan-host')
+    expect(logSafeHost('127.0.0.1:4317')).toBe('lan-host')
+    expect(logSafeHost('[::1]:8080')).toBe('lan-host')
+    expect(logSafeHost('ollama.local')).toBe('lan-host')
+    expect(logSafeHost('nas.internal')).toBe('lan-host')
+    expect(logSafeHost('169.254.169.254')).toBe('lan-host')
+    expect(logSafeHost('100.64.0.1')).toBe('lan-host')
+  })
+  it('drops the port and keeps a public provider host whole', () => {
+    expect(logSafeHost('api.openai.com:443')).toBe('api.openai.com')
+    expect(logSafeHost('generativelanguage.googleapis.com')).toBe(
+      'generativelanguage.googleapis.com'
+    )
+    expect(logSafeHost('172.15.0.1')).toBe('172.15.0.1') // outside the RFC1918 band
+    expect(logSafeHost('172.32.0.1')).toBe('172.32.0.1')
   })
 })
