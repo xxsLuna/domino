@@ -183,9 +183,14 @@ jobs:
           path: release-debug/*.apk
           if-no-files-found: ignore
 
-  # Publish the installers as a GitHub Release, one per package.json version.
-  # A version that already has a release is left untouched — bump the version
-  # to ship a new one, so a tag always matches the commit its files came from.
+  # A push to main that carries a new package.json version creates a DRAFT
+  # GitHub Release with the installers attached — one draft per version; a
+  # version that already has a release is left untouched, so a tag always
+  # matches the commit its files came from. Publishing is a deliberate, manual
+  # decision: a maintainer publishes (GitHub UI, or `gh release edit <tag>
+  # --draft=false`) only after the release-candidate checks pass. Until then a
+  # draft release is invisible to the auto-updater and does not become
+  # "Latest" — nothing reaches users until someone publishes it.
   release:
     needs: [build, android]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -224,6 +229,7 @@ jobs:
           FILES=(dist-release/*.dmg dist-release/*.zip dist-release/*.exe dist-release/*.AppImage dist-release/*.deb dist-release/*.apk)
           ls -l "${FILES[@]}"
           gh release create "$TAG" "${FILES[@]}" \
+            --draft \
             --target "$GITHUB_SHA" \
             --title "Domino UI $VERSION" \
             --generate-notes

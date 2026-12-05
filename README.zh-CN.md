@@ -123,8 +123,9 @@ macOS · Windows · Linux · Android（Web 构建）
 ## 下载
 
 在 [**Releases**](https://github.com/xxsLuna/domino/releases) 页面获取对应系统的最新构建
-（每次推送到 `main`，CI 都会构建；当 `package.json` 的版本号是新的时，会以 `v<版本号>` 标签发布
-Release —— 想发布新版本就提升版本号）：
+（每次推送到 `main`，CI 都会构建；当 `package.json` 的版本号是新的时，会创建一个以 `v<版本号>`
+为标签的草稿 Release，由维护者在发布候选检查通过后手动发布 —— 见
+[发布手册](docs/release-runbook.md)；想发布新版本就提升版本号）：
 
 | 平台 | 产物 |
 |------|------|

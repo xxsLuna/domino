@@ -132,8 +132,10 @@ agent, which renders the next screen in real time.
 
 Grab the latest build for your OS from the
 [**Releases**](https://github.com/xxsLuna/domino/releases) page
-(CI builds every push to `main` and publishes a release — tag `v<version>` from
-`package.json` — whenever the version is new; bump the version to ship the next one).
+(CI builds every push to `main` and turns a new `package.json` version into a
+draft release tagged `v<version>`; a maintainer publishes it once the
+release-candidate checks pass — see the [release runbook](docs/release-runbook.md);
+bump the version to ship the next one).
 
 | Platform | Artifact |
 |----------|----------|
