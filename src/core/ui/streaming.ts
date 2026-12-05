@@ -43,6 +43,14 @@ export function changedNodeIds(base: UiSpec, next: UiSpec): Set<string> {
   return changed
 }
 
+/**
+ * Dev-only churn-probe state: the pages currently inside a churn episode.
+ * Module-level so the probe prints one line per episode per page, not one
+ * per 80 ms preview (per-preview filled the phone's logcat ring buffer and
+ * destroyed the evidence it collects). Never read by anything that renders.
+ */
+const churnEpisodes = new Set<string>()
+
 export function streamView(current: UiSpec | null, preview: UiSpec): StreamView {
   const next = pageOf(preview)
   if (!next) return { spec: preview }
@@ -66,13 +74,19 @@ export function streamView(current: UiSpec | null, preview: UiSpec): StreamView 
 
   // Dev-only churn probe: a same-page stream whose ids share nothing with the
   // current page is id churn — the shape that used to duplicate blocks
-  // mid-turn. Counted per preview so a device session can measure its rate.
+  // mid-turn. One line per churn episode per page, counted in ids and not
+  // layout length, so a device session can grep one line per turn; any
+  // overlapping (normal) preview re-arms the probe for the next episode.
   if (import.meta.env.DEV) {
     const ids = next.layout.map((n) => n.id).filter((id): id is string => id !== undefined)
-    if (ids.length >= 2 && !ids.some((id) => known.has(id)))
+    const churn = ids.length >= 2 && !ids.some((id) => known.has(id))
+    if (!churn) churnEpisodes.delete(preview.page)
+    else if (!churnEpisodes.has(preview.page)) {
+      churnEpisodes.add(preview.page)
       console.log(
-        `[domino-churn] page=${preview.page} incoming=${next.layout.length} prev=${prev.layout.length}`
+        `[domino-churn] page=${preview.page} incomingIds=${ids.length} prevIds=${prev.layout.filter((n) => n.id !== undefined).length}`
       )
+    }
   }
 
   // Id churn fallback: a re-render may rewrite node ids, and id-only matching

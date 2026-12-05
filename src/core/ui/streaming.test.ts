@@ -198,15 +198,24 @@ describe('streamView under id churn', () => {
     expect(page(crossed.spec).layout.map((n) => n.id)).toEqual(['s1', 's2', 'x1'])
   })
 
-  it('probes a pure id churn once per preview, under DEV', () => {
-    streamView(current, stage(2))
-    expect(log).toHaveBeenCalledTimes(1) // once per preview, not per node
-    expect(log).toHaveBeenCalledWith('[domino-churn] page=leads incoming=2 prev=3')
-    log.mockClear()
-    // A single overlapping id — a normal update — stays silent…
+  it('probes a pure id churn: one line per episode, counted in ids', () => {
+    // A normal update first, so an earlier test's episode cannot mask this one.
     streamView(current, spec('leads', [cn('PageHeader', 'h1', 0), cn('Table', 't2', 1)]))
     expect(log).not.toHaveBeenCalled()
-    // …and so does a stream that has not carried two ids yet.
+    streamView(current, stage(2))
+    expect(log).toHaveBeenCalledTimes(1) // ids counted, not layout length
+    expect(log).toHaveBeenCalledWith('[domino-churn] page=leads incomingIds=2 prevIds=3')
+    log.mockClear()
+    // Later previews of the same episode stay quiet: per-preview filled a
+    // logcat ring buffer and the count would not be one line per turn.
+    streamView(current, stage(3))
+    expect(log).not.toHaveBeenCalled()
+    // A normal update re-arms the probe; the next churn episode logs again…
+    streamView(current, spec('leads', [cn('PageHeader', 'h1', 0), cn('Table', 't2', 1)]))
+    streamView(current, stage(3))
+    expect(log).toHaveBeenCalledTimes(1)
+    log.mockClear()
+    // …and a stream that has not carried two ids yet is never a churn signal.
     streamView(current, stage(1))
     expect(log).not.toHaveBeenCalled()
   })
