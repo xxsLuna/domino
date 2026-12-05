@@ -1,5 +1,11 @@
-import { afterEach, describe, expect, it } from 'vitest'
-import { setHttpFetch } from '../net'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  httpFetch,
+  setHttpFetch,
+  setStreamTransport,
+  type StreamRequest,
+  type StreamTransport
+} from '../net'
 import { LLMRequestError } from './retry'
 import { LLMStallError, openStream, sseData } from './sse'
 
@@ -24,6 +30,7 @@ async function drain(it: AsyncIterable<string>): Promise<string[]> {
 
 afterEach(() => {
   setHttpFetch((input, init) => globalThis.fetch(input, init))
+  setStreamTransport(null)
 })
 
 describe('sseData', () => {
@@ -104,5 +111,90 @@ describe('openStream', () => {
     } finally {
       guard.release()
     }
+  })
+})
+
+describe('openStream over a native stream transport', () => {
+  const INIT = { headers: { authorization: 'Bearer k' }, body: '{}' }
+
+  /** A transport standing in for the Android plugin adapter. */
+  function installed(
+    head: Promise<{ status: number; statusText: string; headers: Record<string, string> }>,
+    body: ReadableStream<Uint8Array>,
+    seen: StreamRequest[] = []
+  ): StreamTransport {
+    return (_url, req) => {
+      seen.push(req)
+      return { head, body }
+    }
+  }
+
+  const encoder = new TextEncoder()
+  function streamOf(chunks: string[]): ReadableStream<Uint8Array> {
+    return new ReadableStream<Uint8Array>({
+      start(c) {
+        for (const chunk of chunks) c.enqueue(encoder.encode(chunk))
+        c.close()
+      }
+    })
+  }
+
+  it('routes the streamed request through the transport, never fetch', async () => {
+    const seen: StreamRequest[] = []
+    setStreamTransport(
+      installed(
+        Promise.resolve({ status: 200, statusText: 'OK', headers: {} }),
+        streamOf(['data: {"a":1}\n\n', 'data: [DONE]\n\n']),
+        seen
+      )
+    )
+    const fetchImpl = vi.fn(() => Promise.reject(new Error('fetch must not be used')))
+    setHttpFetch(fetchImpl)
+    const { res, guard } = await openStream('https://llm.test/x', INIT, { idleMs: 5_000 })
+    try {
+      expect(res.ok).toBe(true)
+      expect(await drain(sseData(res, { idleMs: guard.idleMs, signal: guard.signal }))).toEqual([
+        '{"a":1}'
+      ])
+    } finally {
+      guard.release()
+    }
+    expect(fetchImpl).not.toHaveBeenCalled()
+    expect(seen[0]).toEqual({
+      method: 'POST',
+      headers: { authorization: 'Bearer k' },
+      body: '{}',
+      idleMs: 5_000
+    })
+  })
+
+  it('fails fast on a non-2xx head, carrying the provider detail', async () => {
+    setStreamTransport(
+      installed(Promise.resolve({ status: 429, statusText: 'Too Many Requests', headers: {} }), streamOf(['{"error":"no quota"}']))
+    )
+    setHttpFetch(() => Promise.reject(new Error('fetch must not be used')))
+    const err = (await openStream('https://llm.test/x', INIT).catch(
+      (e: unknown) => e
+    )) as LLMRequestError
+    expect(err).toBeInstanceOf(LLMRequestError)
+    expect(err.status).toBe(429)
+    expect(err.message).toContain('no quota')
+  })
+
+  it('maps a transport failure to a retryable network error', async () => {
+    setStreamTransport(installed(Promise.reject(new TypeError('connection failed')), streamOf([])))
+    const err = await openStream('https://llm.test/x', INIT).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(LLMRequestError)
+    expect((err as LLMRequestError).retryable).toBe(true)
+  })
+
+  it('leaves non-streaming fetch traffic untouched', async () => {
+    setStreamTransport(
+      installed(Promise.resolve({ status: 200, statusText: 'OK', headers: {} }), streamOf([]))
+    )
+    const impl = vi.fn().mockResolvedValue(new Response('plain'))
+    setHttpFetch(impl)
+    expect(await (await httpFetch('https://api.test/feed')).text()).toBe('plain')
+    expect(impl).toHaveBeenCalledOnce()
   })
 })

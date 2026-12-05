@@ -1,11 +1,14 @@
 /** Minimal SSE (text/event-stream) reader over fetch responses, plus the guarded request that opens one. */
 
-import { httpFetch, readTextCapped } from '../net'
+import { httpFetch, httpStream, readTextCapped } from '../net'
 import { LLMRequestError, abortReason, parseRetryAfter } from './retry'
 import { LLM_IDLE_TIMEOUT_MS, LLM_TIMEOUT_MS } from './types'
 
 /** A single SSE line beyond this is pathological — stop buffering it. */
 const MAX_LINE_CHARS = 1_000_000
+
+/** Statuses that must not carry a body (Response construction rejects one). */
+const NULL_BODY_STATUS = new Set([101, 204, 205, 304])
 
 /** Raised when a request goes silent for longer than the idle window. */
 export class LLMStallError extends Error {
@@ -94,15 +97,34 @@ export async function openStream(
   const headerTimer = setTimeout(() => ctl.abort(new LLMStallError(idleMs)), idleMs)
   let res: Response
   try {
-    res = await raceAbort(
-      httpFetch(url, {
-        method: 'POST',
-        headers: init.headers,
-        body: init.body,
-        signal: ctl.signal
-      }),
+    // Where a native streaming transport is installed (Android: CapacitorHttp's
+    // patched fetch buffers the whole body, so SSE would never stream), the
+    // stream opens over the shell's own connection instead of fetch. It
+    // watches ctl.signal, so caller cancellation and both timeouts reach the
+    // socket exactly as they would through fetch's signal.
+    const stream = httpStream(
+      url,
+      { method: 'POST', headers: init.headers, body: init.body, idleMs },
       ctl.signal
     )
+    if (stream) {
+      const head = await raceAbort(stream.head, ctl.signal)
+      res = new Response(NULL_BODY_STATUS.has(head.status) ? null : stream.body, {
+        status: head.status,
+        statusText: head.statusText,
+        headers: head.headers
+      })
+    } else {
+      res = await raceAbort(
+        httpFetch(url, {
+          method: 'POST',
+          headers: init.headers,
+          body: init.body,
+          signal: ctl.signal
+        }),
+        ctl.signal
+      )
+    }
   } catch (err) {
     guard.release()
     if (ctl.signal.aborted) throw abortReason(ctl.signal)

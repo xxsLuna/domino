@@ -78,6 +78,62 @@ export async function readTextCapped(res: Response, maxChars: number): Promise<s
   }
 }
 
+/* ------------------------- native stream transport ------------------------- */
+
+/** The start of a streamed response: enough to fail fast on a non-2xx. */
+export interface StreamHead {
+  status: number
+  statusText: string
+  headers: Record<string, string>
+}
+
+/**
+ * One streamed response in flight: `head` settles as soon as status and
+ * headers are known, `body` fills as bytes arrive. The transport owns
+ * cancellation through the signal it was given (same contract as
+ * NetTransport's cancel function).
+ */
+export interface StreamHandle {
+  head: Promise<StreamHead>
+  body: ReadableStream<Uint8Array>
+}
+
+export interface StreamRequest {
+  method: string
+  headers: Record<string, string>
+  body?: string
+  /** Silence ceiling the transport should enforce on the socket itself. */
+  idleMs?: number
+}
+
+/**
+ * Opens a streamed response over the shell's own connection (bypassing the
+ * patched fetch), or returns null when the shell cannot stream — the caller
+ * then falls back to fetch. Transports honour `signal`: an abort rejects a
+ * pending head, errors an open body, and stops the connection.
+ */
+export type StreamTransport = (
+  url: string,
+  req: StreamRequest,
+  signal: AbortSignal | null
+) => StreamHandle | null
+
+let streamImpl: StreamTransport | null = null
+
+/** Install the native streaming path (Android does; web/Electron leave it null). */
+export function setStreamTransport(next: StreamTransport | null): void {
+  streamImpl = next
+}
+
+/** Route a streamed request through the installed transport, or fall through. */
+export function httpStream(
+  url: string,
+  req: StreamRequest,
+  signal: AbortSignal | null
+): StreamHandle | null {
+  return streamImpl ? streamImpl(url, req, signal) : null
+}
+
 /**
  * Adapt an event-based transport (IPC to a shell process) into `fetch`.
  * Bodies are streamed as they arrive, so SSE keeps working. Text bodies only
