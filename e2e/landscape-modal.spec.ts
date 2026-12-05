@@ -36,7 +36,13 @@ const dialogBox = (page: Page): Promise<{ w: number; h: number } | null> =>
     return { w: Math.round(r.width), h: Math.round(r.height) }
   })
 
-/** One touch swipe up over the dialog body — the adb-swipe path, not scrollTop. */
+/** One touch swipe up over the dialog body — raw touch events (the device
+ *  path), not scrollTop. Input.synthesizeScrollGesture was proven unstable
+ *  across platforms (on Linux Chromium it delivered zero touch events to the
+ *  page), so the swipe is dispatched as a real touchStart/touchMove×n/touchEnd
+ *  sequence and the browser's built-in touch scrolling does the rest. The
+ *  anchor prefers a neutral patch of the scroll container itself: a point
+ *  where hit-testing returns the body, not a control it could claim. */
 const swipeBodyUp = async (
   page: Page,
   cdp: CDPSession,
@@ -46,27 +52,44 @@ const swipeBodyUp = async (
     const b = document.querySelector('.modal__body')
     if (!b) return null
     const r = b.getBoundingClientRect()
-    return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + Math.min(r.height - 4, 12)) }
+    const cx = r.x + r.width / 2
+    const bottom = r.bottom - 10
+    const top = r.y + Math.min(r.height - 4, 12)
+    for (const [x, y] of [
+      [r.x + 6, bottom],
+      [cx, bottom],
+      [r.x + r.width - 6, bottom],
+      [r.x + 6, top],
+      [cx, top]
+    ]) {
+      if (document.elementFromPoint(x, y) === b) return { x: Math.round(x), y: Math.round(y) }
+    }
+    return { x: Math.round(cx), y: Math.round(top) }
   })
   expect(at).not.toBeNull()
-  await cdp.send('Input.synthesizeScrollGesture', {
-    x: at!.x,
-    y: at!.y,
-    xDistance: 0,
-    yDistance: -distance,
-    gestureSourceType: 'touch',
-    speed: 1200,
-    preventFling: true
+  const steps = 8
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    touchPoints: [{ x: at!.x, y: at!.y }]
   })
+  for (let i = 1; i <= steps; i++) {
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchMove',
+      touchPoints: [{ x: at!.x, y: at!.y - (distance / steps) * i }]
+    })
+    await page.waitForTimeout(16)
+  }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
   await page.waitForTimeout(300)
 }
 
 test.describe('landscape 360dp: settings dialog renders, touch-scrolls, dismisses', () => {
   test.use({ viewport: { width: 800, height: 360 }, userAgent: ANDROID_UA, hasTouch: true })
 
-  test('a real card inside the screen, touch-scrollable to the key field, input restored on close', async ({
-    page
-  }) => {
+  test('a real card inside the screen, touch-scrollable to the key field, input restored on close', async (
+    { page },
+    testInfo
+  ) => {
     await seedMockLlm(page)
     await page.goto('/')
     await injectInsets(page)
@@ -91,20 +114,55 @@ test.describe('landscape 360dp: settings dialog renders, touch-scrolls, dismisse
     )
     expect(bodyH).toBeGreaterThanOrEqual(48)
 
-    // Touch path: swiping moves the body's scrollTop (staying 0 would mean
-    // the gesture was swallowed — the exact field failure). Two allowed
-    // attempts: users flick more than once; scrollTop is never set by hand.
+    // Touch path: flicking moves the body's scrollTop (staying 0 would mean
+    // every gesture was swallowed — the exact field failure). A settled
+    // dialog may take a few flicks, as on a real phone; scrollTop is never
+    // set by hand. On failure the scroll region's state is attached, so CI
+    // logs say what swallowed the gesture.
     const bodyScrollTop = (): Promise<number> =>
       page.evaluate(() => (document.querySelector('.modal__body') as HTMLElement).scrollTop)
     const stBefore = await bodyScrollTop()
-    await swipeBodyUp(page, cdp, 160)
-    if ((await bodyScrollTop()) === stBefore) {
-      // Busy-runner insurance: the recognizer sometimes needs the main
-      // thread to idle before the next gesture registers as a scroll.
-      await page.waitForTimeout(500)
+    // Evidence either way: count what the gesture delivers (CI failed twice
+    // on this step while local passed — the numbers say who swallows it).
+    await page.evaluate(() => {
+      const w = window as unknown as { __tm: { moves: number; prevented: number } }
+      w.__tm = { moves: 0, prevented: 0 }
+      document.addEventListener(
+        'touchmove',
+        (e) => {
+          w.__tm.moves += 1
+          queueMicrotask(() => {
+            if (e.defaultPrevented) w.__tm.prevented += 1
+          })
+        },
+        { capture: true }
+      )
+    })
+    let moved = false
+    for (let i = 0; i < 4 && !moved; i++) {
       await swipeBodyUp(page, cdp, 160)
+      moved = (await bodyScrollTop()) > stBefore
+      if (!moved) await page.waitForTimeout(400)
     }
-    expect(await bodyScrollTop()).toBeGreaterThan(stBefore)
+    const diag = await page.evaluate(() => {
+      const b = document.querySelector('.modal__body') as HTMLElement
+      const r = b.getBoundingClientRect()
+      const el = document.elementFromPoint(r.x + 6, r.bottom - 10)
+      const w = window as unknown as { __tm?: { moves: number; prevented: number } }
+      return {
+        st: b.scrollTop,
+        sh: b.scrollHeight,
+        ch: b.clientHeight,
+        rect: [Math.round(r.top), Math.round(r.bottom), Math.round(r.left), Math.round(r.right)],
+        hit: `${el?.tagName}:${String(el?.className).slice(0, 40)}`,
+        touchAction: getComputedStyle(el ?? b).touchAction,
+        tm: w.__tm
+      }
+    })
+    const line = `SWIPE-DIAG ${JSON.stringify(diag)}`
+    console.log(`::notice::${line}`)
+    await testInfo.attach('swipe-diag', { body: JSON.stringify(diag), contentType: 'application/json' })
+    expect(moved).toBe(true)
 
     // The key field is reachable by continuing to swipe — no programmatic
     // scrollTop anywhere. "Reachable" is judged the way the user sees it:
