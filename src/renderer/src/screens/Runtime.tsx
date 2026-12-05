@@ -212,7 +212,7 @@ import { isModalPresentation } from '@core/ui/presentation'
 import { loadDominoText, type LoadedDomino } from '../loadDomino'
 import { humanLlmError, type BannerError } from '../llmError'
 import { useBackHandler } from '../backStack'
-import { saveDominoFile } from '../exportDomino'
+import { dominoSaveFailureMessage, saveDominoFile } from '../exportDomino'
 import { buildAppExport } from '../exportEmbed'
 import { flushStorage, getStorage, onAppHidden, onQuitFlush, onStorageError } from '../platform'
 import { PageGraphDialog } from './PageGraphDialog'
@@ -4438,8 +4438,11 @@ export function Runtime({
             return
           }
           await downloadDomino(out, '-app')
-        } catch {
-          setError({ message: t('rt.exportFail') })
+        } catch (err) {
+          // Which step failed decides the message: a save-step failure says
+          // write or share; anything else here is the source itself, and the
+          // "original source is unavailable" line stays reserved for that.
+          setError({ message: dominoSaveFailureMessage(err, t) ?? t('rt.exportFail') })
         }
       })()
     },

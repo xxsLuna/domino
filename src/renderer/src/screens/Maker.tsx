@@ -5,7 +5,7 @@ import { formatAnswers, runMakerTurn, type MakerQuestion, type MakerStep } from 
 import { Alert } from '@core/ui/components'
 import { Icon } from '@core/ui/icons'
 import { t } from '../i18n'
-import { saveDominoFile } from '../exportDomino'
+import { saveDominoFile, DominoSaveError } from '../exportDomino'
 
 interface MakerProps {
   config: LLMConfig
@@ -132,7 +132,13 @@ export function Maker({
 
   /** Save the finished file; on Android this shares it out of the app (see exportDomino). */
   const save = (name: string, content: string): void => {
-    void saveDominoFile(name, content).catch(() => setError(t('maker.saveFail')))
+    void saveDominoFile(name, content).catch((err: unknown) =>
+      setError(
+        err instanceof DominoSaveError && err.phase === 'share'
+          ? t('maker.shareFail', { msg: err.reason })
+          : t('maker.saveFail')
+      )
+    )
   }
 
   const copy = async (content: string): Promise<void> => {
