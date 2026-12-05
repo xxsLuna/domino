@@ -1,8 +1,14 @@
-/** Minimal SSE (text/event-stream) reader over fetch responses, plus the guarded request that opens one. */
+/**
+ * Minimal SSE (text/event-stream) reader over fetch responses, plus the
+ * guarded request that opens one. The body is watched by two independent
+ * silence guards: a byte window (no bytes at all) and a payload window (no
+ * answer delivered even though keep-alives keep the bytes coming). Whichever
+ * runs out first aborts the stream.
+ */
 
 import { httpFetch, httpStream, readTextCapped } from '../net'
 import { LLMRequestError, abortReason, parseRetryAfter } from './retry'
-import { LLM_IDLE_TIMEOUT_MS, LLM_TIMEOUT_MS } from './types'
+import { LLM_IDLE_TIMEOUT_MS, LLM_PAYLOAD_IDLE_TIMEOUT_MS, LLM_TIMEOUT_MS } from './types'
 
 /** A single SSE line beyond this is pathological — stop buffering it. */
 const MAX_LINE_CHARS = 1_000_000
@@ -12,9 +18,30 @@ const NULL_BODY_STATUS = new Set([101, 204, 205, 304])
 
 /** Raised when a request goes silent for longer than the idle window. */
 export class LLMStallError extends Error {
-  constructor(idleMs: number) {
-    super(`LLM stream stalled: no data for ${Math.round(idleMs / 1000)}s`)
+  constructor(
+    idleMs: number,
+    message = `LLM stream stalled: no data for ${Math.round(idleMs / 1000)}s`
+  ) {
+    super(message)
     this.name = 'LLMStallError'
+  }
+}
+
+/**
+ * Raised when the provider stopped sending an ANSWER: keep-alive comments,
+ * blank lines and ping events keep the socket (and the byte idle window)
+ * alive, but no data: payload reached the consumer for the whole payload
+ * window. A stall the byte timers cannot see. It subclasses LLMStallError so
+ * every existing failure surface (banner, connection-test class) treats it
+ * as a timeout; its name and message distinguish it as the payload stall.
+ */
+export class LLMAnswerStallError extends LLMStallError {
+  constructor(idleMs: number) {
+    super(
+      idleMs,
+      `LLM answer stalled: provider stopped sending an answer for ${Math.round(idleMs / 1000)}s`
+    )
+    this.name = 'LLMAnswerStallError'
   }
 }
 
@@ -201,6 +228,13 @@ function readWithin(
 export interface SseOptions {
   /** Fail when no bytes arrive for this long (default LLM_IDLE_TIMEOUT_MS). */
   idleMs?: number
+  /**
+   * Fail when no answer PAYLOAD is delivered to the consumer for this long
+   * (default LLM_PAYLOAD_IDLE_TIMEOUT_MS), even if keep-alives keep the byte
+   * window satisfied. The two are independent guards; whichever window runs
+   * out first aborts the stream.
+   */
+  payloadIdleMs?: number
   /** Stop reading as soon as this aborts (its reason is thrown). */
   signal?: AbortSignal
 }
@@ -215,18 +249,58 @@ function* dataLines(lines: string[]): Generator<string> {
   }
 }
 
+/**
+ * Whether one delivered payload proves the provider is ANSWERING. SSE
+ * keep-alive events ride in on data: lines like real events (Anthropic's
+ * `{"type":"ping"}`, the Responses API's `{"type":"keepalive"}`), but they
+ * only prove the socket is open — like comment and blank lines they must not
+ * reset the payload window. Unparseable payloads count: the adapters skip
+ * them anyway, and the stream should not die over one malformed line.
+ */
+function isAnswerPayload(payload: string): boolean {
+  try {
+    const type = (JSON.parse(payload) as { type?: unknown }).type
+    return type !== 'ping' && type !== 'keepalive'
+  } catch {
+    return true
+  }
+}
+
+/**
+ * A payload-window deadline: rejects as an LLMAnswerStallError after `ms` of
+ * no answer payload, `cancel()` stops it. Raced against the body read — a
+ * lost read settles into the race's handlers, and the cleanup in sseData
+ * cancels the still-pending read exactly as the byte-stall path does.
+ */
+function answerDeadline(ms: number): { promise: Promise<never>; cancel(): void } {
+  let cancel = (): void => {}
+  const promise = new Promise<never>((_, reject) => {
+    const timer = setTimeout(() => reject(new LLMAnswerStallError(ms)), ms)
+    cancel = (): void => clearTimeout(timer)
+  })
+  return { promise, cancel: () => cancel() }
+}
+
 export async function* sseData(res: Response, opts: SseOptions = {}): AsyncGenerator<string> {
   const reader = res.body?.getReader()
   if (!reader) throw new Error('response has no body')
   const idleMs = opts.idleMs ?? LLM_IDLE_TIMEOUT_MS
+  const payloadIdleMs = opts.payloadIdleMs ?? LLM_PAYLOAD_IDLE_TIMEOUT_MS
   const signal = opts.signal
   const decoder = new TextDecoder()
   let buffer = ''
+  // The answer-progress clock, started when body reading starts: a provider
+  // that sends headers and then only pings never began an answer, and that is
+  // the same stall as one that answered 146 chunks and then went quiet.
+  let lastPayloadAt = Date.now()
   try {
     for (;;) {
+      const quietFor = Date.now() - lastPayloadAt
+      if (quietFor >= payloadIdleMs) throw new LLMAnswerStallError(payloadIdleMs)
+      const deadline = answerDeadline(payloadIdleMs - quietFor)
       let chunk: ReadableStreamReadResult<Uint8Array>
       try {
-        chunk = await readWithin(reader, idleMs, signal)
+        chunk = await Promise.race([readWithin(reader, idleMs, signal), deadline.promise])
       } catch (err) {
         if (signal?.aborted) throw abortReason(signal)
         if (err instanceof LLMStallError) throw err
@@ -234,6 +308,8 @@ export async function* sseData(res: Response, opts: SseOptions = {}): AsyncGener
         // reached the consumer — withRetry decides.
         const msg = err instanceof Error ? err.message : String(err)
         throw new LLMRequestError(`LLM stream interrupted: ${msg}`, { retryable: true })
+      } finally {
+        deadline.cancel()
       }
       if (chunk.done) break
       buffer += decoder.decode(chunk.value, { stream: true })
@@ -242,11 +318,19 @@ export async function* sseData(res: Response, opts: SseOptions = {}): AsyncGener
       }
       const lines = buffer.split('\n')
       buffer = lines.pop() ?? ''
-      yield* dataLines(lines)
+      for (const payload of dataLines(lines)) {
+        if (isAnswerPayload(payload)) lastPayloadAt = Date.now()
+        yield payload
+      }
     }
     // A final event without a trailing newline is still an event.
     buffer += decoder.decode()
-    if (buffer) yield* dataLines([buffer])
+    if (buffer) {
+      for (const payload of dataLines([buffer])) {
+        if (isAnswerPayload(payload)) lastPayloadAt = Date.now()
+        yield payload
+      }
+    }
   } finally {
     // If the consumer stops early (superseded turn), cancel so the HTTP
     // connection closes instead of downloading into the void; a no-op when

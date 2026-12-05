@@ -7,7 +7,7 @@ import {
   type StreamTransport
 } from '../net'
 import { LLMRequestError } from './retry'
-import { LLMStallError, openStream, sseData } from './sse'
+import { LLMAnswerStallError, LLMStallError, openStream, sseData } from './sse'
 
 /** A body that sends `first` and then goes silent forever. */
 function stalled(first: string): Response {
@@ -16,6 +16,38 @@ function stalled(first: string): Response {
     new ReadableStream<Uint8Array>({
       start(c) {
         c.enqueue(enc.encode(first))
+      }
+    }),
+    { status: 200 }
+  )
+}
+
+/**
+ * A body that sends `first`, then one chunk from `keepAlives` every `gapMs`,
+ * then stays readable but silent forever — a provider whose answer died while
+ * its connection stayed warm.
+ */
+function keepAliving(first: string, keepAlives: string[], gapMs: number): Response {
+  const enc = new TextEncoder()
+  let n = 0
+  let gone = false
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      pull(c) {
+        return new Promise<void>((resolve) => {
+          setTimeout(() => {
+            if (gone) return resolve()
+            if (n < keepAlives.length) c.enqueue(enc.encode(keepAlives[n++]))
+            else c.close()
+            resolve()
+          }, gapMs)
+        })
+      },
+      start(c) {
+        c.enqueue(enc.encode(first))
+      },
+      cancel() {
+        gone = true
       }
     }),
     { status: 200 }
@@ -49,6 +81,56 @@ describe('sseData', () => {
       for await (const s of sseData(stalled('data: first\n'), { idleMs: 30 })) out.push(s)
     }).rejects.toBeInstanceOf(LLMStallError)
     expect(out).toEqual(['first'])
+  })
+
+  it('fails at the payload window when only comments follow the last payload', async () => {
+    // Keep-alive comments every 10 ms for 400 ms: the byte window (5 s) is
+    // never close to firing, so a stream that stops delivering answers must
+    // die at the payload window, not when the byte/hard timers expire.
+    const comments = Array.from({ length: 40 }, (_, i) => `: ping ${i}\n\n`)
+    const res = keepAliving('data: first\n\n', comments, 10)
+    const err = await drain(sseData(res, { idleMs: 5_000, payloadIdleMs: 100 })).catch(
+      (e: unknown) => e
+    )
+    expect(err).toBeInstanceOf(LLMAnswerStallError)
+    expect(err).toBeInstanceOf(LLMStallError) // same shape: existing surfaces classify it
+    expect((err as Error).message).toMatch(/LLM answer stalled: provider stopped sending an answer/)
+  })
+
+  it('does not count SSE ping/keepalive events as answer progress', async () => {
+    // Anthropic pings and Responses-API keepalives ride in on data: lines —
+    // socket traffic, not an answer. A stream of nothing else must still fail.
+    const pings = Array.from({ length: 40 }, (_, i) =>
+      i % 2 ? 'data: {"type":"ping"}\n\n' : 'data: {"type":"keepalive","sequence_number":1}\n\n'
+    )
+    const res = keepAliving('data: {"type":"message_start"}\n\n', pings, 10)
+    const err = await drain(sseData(res, { idleMs: 5_000, payloadIdleMs: 100 })).catch(
+      (e: unknown) => e
+    )
+    expect(err).toBeInstanceOf(LLMAnswerStallError)
+  })
+
+  it('streams normally when answer gaps stay under the payload window', async () => {
+    // Payloads every other chunk with comments between, all well inside both
+    // windows: the watchdog must stay invisible to a healthy stream.
+    const chunks = Array.from({ length: 12 }, (_, i) =>
+      i % 2 ? ': ping\n\n' : `data: {"x":${i}}\n\n`
+    )
+    const res = keepAliving('', chunks, 10)
+    expect(await drain(sseData(res, { idleMs: 5_000, payloadIdleMs: 250 }))).toEqual(
+      Array.from({ length: 6 }, (_, i) => `{"x":${i * 2}}`)
+    )
+  })
+
+  it('a stream that stops entirely still fails on the byte window', async () => {
+    // The payload watchdog (60 s here) must not preempt the byte idle timer
+    // (30 ms): total silence keeps its own error, not the answer-stall one.
+    const err = await drain(
+      sseData(stalled('data: first\n'), { idleMs: 30, payloadIdleMs: 60_000 })
+    ).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(LLMStallError)
+    expect(err).not.toBeInstanceOf(LLMAnswerStallError)
+    expect((err as Error).message).toMatch(/LLM stream stalled: no data for/)
   })
 
   it('stops promptly on abort with the abort reason', async () => {

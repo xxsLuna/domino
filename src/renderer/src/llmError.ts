@@ -20,6 +20,8 @@ export function humanLlmError(
   if (timeout) return { message: t('rt.errTimeout', { s: timeout[1] }) }
   const stall = /LLM stream stalled: no data for (\d+)s/.exec(raw)
   if (stall) return { message: t('rt.errStall', { s: stall[1] }) }
+  const answerStall = /LLM answer stalled: provider stopped sending an answer for (\d+)s/.exec(raw)
+  if (answerStall) return { message: t('rt.errAnswerStall', { s: answerStall[1] }) }
   if (/Failed to (execute 'fetch'|parse URL)/i.test(raw)) return { message: t('rt.errBadUrl') }
   if (
     /network error|Failed to fetch|NetworkError|ERR_(CONNECTION|NAME)_NOT_RESOLVED|ECONNREFUSED/i.test(

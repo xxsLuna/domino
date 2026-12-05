@@ -27,6 +27,20 @@ export const LLM_TIMEOUT_MS = 300_000
  */
 export const LLM_IDLE_TIMEOUT_MS = 90_000
 
+/**
+ * Longest silence tolerated BETWEEN ANSWER PAYLOADS — data: events actually
+ * delivered to the consumer. The idle window above counts bytes, so a provider
+ * that keeps the line warm with keep-alive comments while its answer died
+ * resets it forever and the turn waits out the whole hard cap on a frozen
+ * screen (seen in the field: 146 chunks, then 66 s of pings, then silence).
+ * Keep-alives prove the socket is open, not that the provider is answering —
+ * nothing new after this window means the answer stopped, and the stream is
+ * aborted as a stall. Chosen well below the byte idle window (90 s) so it
+ * always fires first on a keep-alive-only stream, and wide enough that a
+ * reasoning model's longest quiet gap between streamed events stays tolerated.
+ */
+export const LLM_PAYLOAD_IDLE_TIMEOUT_MS = 60_000
+
 export interface LLMConfig {
   provider: ProviderId
   /** BYOK key — never logged, never sent anywhere but the provider itself. */

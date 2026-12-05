@@ -350,6 +350,7 @@ const ko = {
   'rt.errRateLimited': '요청이 너무 많습니다(429) — 잠시 뒤 다시 시도해 주세요.',
   'rt.errTimeout': 'LLM 응답이 {s}초 안에 오지 않아 요청을 멈췄습니다.',
   'rt.errStall': 'LLM 응답이 {s}초 동안 끊겨 요청을 멈췄습니다.',
+  'rt.errAnswerStall': 'LLM이 답변을 보내지 않습니다 — {s}초 동안 새 응답이 없어 요청을 멈췄습니다.',
   'rt.errServer': 'LLM 서버에 일시적인 문제가 있습니다 ({status}) — 잠시 뒤 다시 시도해 주세요.',
   'rt.errLlmGeneric': 'LLM 요청이 실패했습니다 — 아래 세부 내용을 확인해 주세요.',
   'rt.navUnknownPage': '이동할 화면을 찾지 못했습니다: {page}',
@@ -734,6 +735,8 @@ const en: Record<MessageKey, string> = {
   'rt.errRateLimited': 'Too many requests (429) — try again in a moment.',
   'rt.errTimeout': 'The LLM did not respond within {s}s, so the request was stopped.',
   'rt.errStall': 'The LLM stream went quiet for {s}s, so the request was stopped.',
+  'rt.errAnswerStall':
+    'The provider stopped sending an answer — no new content for {s}s, so the request was stopped.',
   'rt.errServer': 'The LLM server had a temporary problem ({status}) — try again in a moment.',
   'rt.errLlmGeneric': 'The LLM request failed — see the details below.',
   'rt.navUnknownPage': 'Could not find the page to open: {page}',
@@ -1103,6 +1106,7 @@ const zh: Record<MessageKey, string> = {
   'rt.errRateLimited': '请求过多(429) — 请稍后重试。',
   'rt.errTimeout': 'LLM 在 {s} 秒内没有响应，请求已停止。',
   'rt.errStall': 'LLM 响应中断了 {s} 秒，请求已停止。',
+  'rt.errAnswerStall': '提供商已停止发送回答 — {s} 秒内没有新内容，请求已停止。',
   'rt.errServer': 'LLM 服务器暂时出现问题（{status}）— 请稍后重试。',
   'rt.errLlmGeneric': 'LLM 请求失败 — 请查看下方详情。',
   'rt.navUnknownPage': '找不到要打开的页面：{page}',
@@ -1477,6 +1481,8 @@ const ja: Record<MessageKey, string> = {
   'rt.errRateLimited': 'リクエストが多すぎます(429) — しばらくしてから再試行してください。',
   'rt.errTimeout': 'LLM が {s} 秒以内に応答しなかったため、リクエストを停止しました。',
   'rt.errStall': 'LLM の応答が {s} 秒間途切れたため、リクエストを停止しました。',
+  'rt.errAnswerStall':
+    'プロバイダーから回答の送信が止まりました — {s} 秒間新しい回答がないためリクエストを停止しました。',
   'rt.errServer': 'LLM サーバーで一時的な問題が発生しました（{status}）— しばらくしてから再試行してください。',
   'rt.errLlmGeneric': 'LLM リクエストが失敗しました — 下の詳細を確認してください。',
   'rt.navUnknownPage': '開くページが見つかりません：{page}',
@@ -1861,6 +1867,8 @@ const ru: Record<MessageKey, string> = {
   'rt.errRateLimited': 'Слишком много запросов (429) — повторите попытку через некоторое время.',
   'rt.errTimeout': 'LLM не ответил за {s} с, поэтому запрос остановлен.',
   'rt.errStall': 'Поток LLM молчал {s} с, поэтому запрос остановлен.',
+  'rt.errAnswerStall':
+    'Провайдер перестал присылать ответ — новых данных нет уже {s} с, запрос остановлен.',
   'rt.errServer': 'На LLM-сервере временная проблема ({status}) — повторите попытку чуть позже.',
   'rt.errLlmGeneric': 'Запрос к LLM не удался — подробности ниже.',
   'rt.navUnknownPage': 'Не удалось найти страницу для перехода: {page}',

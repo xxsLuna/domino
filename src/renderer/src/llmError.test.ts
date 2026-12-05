@@ -17,6 +17,12 @@ describe('humanLlmError', () => {
     })
   })
 
+  it('names a provider that stopped sending an answer as its own failure', () => {
+    expect(
+      humanLlmError('LLM answer stalled: provider stopped sending an answer for 60s', t)
+    ).toEqual({ message: 'rt.errAnswerStall {"s":"60"}' })
+  })
+
   it('keeps a 5xx provider paragraph as the secondary detail', () => {
     expect(humanLlmError('LLM request failed: 503 Service Unavailable — upstream busy', t)).toEqual(
       {
