@@ -1,5 +1,6 @@
 import { parseDomino } from '@core/domino/parse'
 import { t } from './i18n'
+import { humanFetchError } from './llmError'
 import type { DominoFile, ParseError } from '@core/domino/types'
 import type { DominoSource } from '@core/session/prefs'
 import { gateOpenConsent, withoutExternal, type OpenGateResult } from '@core/session/openConsent'
@@ -182,9 +183,23 @@ async function fetchRemote(url: string): Promise<string> {
     )
   } catch (err) {
     // A refused target (or a refused redirect hop) is a decision, not a
-    // network failure — it gets its own translated sentence.
+    // network failure — it gets its own translated sentence; the plain-http
+    // and malformed-url refusals have a user-actionable form of their own.
     if (err instanceof TargetBlockedError) {
-      throw new DominoLoadError(t('net.blockedTarget', { url: err.target, why: err.why }))
+      console.error('[domino] blocked target:', url, '—', err.why)
+      const shown = /plain http is allowed/i.test(err.why)
+        ? t('net.httpBlocked')
+        : /is not a valid absolute URL/i.test(err.why)
+          ? t('load.badUrl', { url: err.target })
+          : t('net.blockedTarget', { url: err.target, why: err.why })
+      throw new DominoLoadError(shown)
+    }
+    // A transport failure's own words ("Failed to fetch") are developer
+    // detail; the user gets the sentence that names the fix.
+    const mapped = humanFetchError(err, url, t)
+    if (mapped) {
+      console.error('[domino] request failed:', url, err)
+      throw new DominoLoadError(mapped)
     }
     throw new DominoLoadError(t('load.reqFail', { msg: (err as Error).message }))
   }

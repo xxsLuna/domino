@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { LLMAnswerStallError } from '@core/llm/sse'
-import { humanLlmError } from './llmError'
+import { humanFetchError, humanLlmError } from './llmError'
 import { MESSAGES } from './i18nMessages'
 
 const t = (key: string, params?: Record<string, string | number>): string =>
@@ -62,5 +62,47 @@ describe('humanLlmError', () => {
     expect(humanLlmError('이동할 화면을 찾지 못했습니다: x', t)).toEqual({
       message: '이동할 화면을 찾지 못했습니다: x'
     })
+  })
+})
+
+describe('humanFetchError', () => {
+  const koT = (key: string): string => MESSAGES.ko[key] ?? key
+  it('maps a transport TypeError to the unreachable sentence, not its English words', () => {
+    const err = new TypeError('Failed to fetch')
+    expect(humanFetchError(err, 'http://dev.box:5173/app.domino', t, { online: true })).toBe(
+      'net.cannotConnect'
+    )
+    // and it is a real translated sentence in the catalog (the whole point)
+    expect(koT('net.cannotConnect')).toMatch(/연결/)
+  })
+  it('maps Safari/WebView shapes to the same sentence', () => {
+    expect(humanFetchError(new Error('Load failed'), 'https://a.test', t, { online: true })).toBe(
+      'net.cannotConnect'
+    )
+    expect(
+      humanFetchError(new Error('net::ERR_INTERNET_DISCONNECTED'), 'https://a.test', t, {
+        online: true
+      })
+    ).toBe('net.cannotConnect')
+  })
+  it('names the mixed-content block when the page is https and the target http', () => {
+    expect(
+      humanFetchError(new TypeError('Failed to fetch'), 'http://192.168.1.9/app.domino', t, {
+        pageProtocol: 'https:',
+        online: true
+      })
+    ).toBe('net.httpBlocked')
+  })
+  it('says offline first when the browser reports no connection', () => {
+    expect(humanFetchError(new TypeError('Failed to fetch'), 'https://a.test', t, { online: false })).toBe(
+      'net.offline'
+    )
+  })
+  it('maps a timeout (AbortSignal.timeout) to the slow-server sentence', () => {
+    const err = Object.assign(new Error('signal timed out'), { name: 'TimeoutError' })
+    expect(humanFetchError(err, 'https://a.test', t, { online: true })).toBe('net.timeout')
+  })
+  it('returns null for anything it should not claim (caller keeps its own wording)', () => {
+    expect(humanFetchError(new Error('HTTP 418'), 'https://a.test', t, { online: true })).toBeNull()
   })
 })

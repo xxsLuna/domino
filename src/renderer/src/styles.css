@@ -1467,3 +1467,79 @@
 .turn-cancel[data-hovered='true'] {
   background: color-mix(in oklab, var(--danger) 12%, transparent);
 }
+
+/* --------------------------- dark soft tints (WCAG AA) ---------------------------
+ * HeroUI's dark "soft" tints mix the tone at 12–15% INTO TRANSPARENT, so every
+ * surface a soft chip sits on bleeds through its own background — the primary
+ * table row, the brightened hover row, a card — and the 12px chip label lands
+ * at the AA floor or under (the accent chip measured 4.68:1 on a plain row,
+ * less on a hovered one; a dark app `primary` drags it further). Measured
+ * before/after numbers live in the PR body; the math is guarded by unit tests
+ * (contrast.test.ts reads the two mix percentages from this block).
+ *
+ * The dark-only fix: mix the same tints into `--background` — the darkest
+ * layer — so a soft chip carries its own OPAQUE dark background wherever it
+ * sits (a hovered row can no longer steal contrast, and hover state stops
+ * shifting the look), and lift the soft foreground with a share of the
+ * theme's own foreground, which in dark is near-white: every tone clears
+ * 4.5:1 with the app default indigo primary and a darker custom one. Light
+ * keeps HeroUI's tokens (already AA) — the override binds in dark only. */
+.dark,
+[data-theme='dark'] {
+  --accent-soft: color-mix(in oklab, var(--accent) 16%, var(--background));
+  --accent-soft-hover: color-mix(in oklab, var(--accent) 22%, var(--background));
+  --accent-soft-foreground: color-mix(in oklab, var(--accent) 55%, var(--foreground) 60%);
+  --success-soft: color-mix(in oklab, var(--success) 16%, var(--background));
+  --success-soft-hover: color-mix(in oklab, var(--success) 22%, var(--background));
+  --success-soft-foreground: color-mix(in oklab, var(--success) 55%, var(--foreground) 60%);
+  --warning-soft: color-mix(in oklab, var(--warning) 16%, var(--background));
+  --warning-soft-hover: color-mix(in oklab, var(--warning) 22%, var(--background));
+  --warning-soft-foreground: color-mix(in oklab, var(--warning) 55%, var(--foreground) 60%);
+  --danger-soft: color-mix(in oklab, var(--danger) 16%, var(--background));
+  --danger-soft-hover: color-mix(in oklab, var(--danger) 22%, var(--background));
+  --danger-soft-foreground: color-mix(in oklab, var(--danger) 55%, var(--foreground) 60%);
+}
+
+/* ------------------------------ touch targets ------------------------------
+ * WCAG 2.2 AAA (and Apple HIG / Material) want a 44×44 touch target; HeroUI's
+ * small controls draw at 28–36px. `.hit-44` keeps the control's visible box
+ * EXACTLY as it was and grows only the hit area with a centered transparent
+ * pseudo-element — an ::after belongs to its originating button, so the
+ * enlarged square answers taps AS the button (proven with elementFromPoint in
+ * the e2e touch-target spec). Enlarged squares must not reach into a
+ * neighbour's own hit area, so the two clusters that sit tight get just enough
+ * room: pager items move 16px apart (44 − the 28px link), and the state
+ * stepper's −/+ buttons take a 6px margin inside their card's 12px gaps
+ * (44 − the 20px button, split two ways; the Select under the + stays its own
+ * target). */
+.hit-44 {
+  position: relative;
+}
+.hit-44::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: max(100%, 44px);
+  height: max(100%, 44px);
+  translate: -50% -50%;
+}
+/* The state widget's −/+ pair (spec `stateKey` + `delta`, marked by Button):
+   vertical margin widens only this column inside the card's stacked list. */
+.state-step {
+  margin-block: 6px;
+}
+.pager-strip .pagination__content {
+  gap: 16px;
+}
+/* HeroUI draws pager numbers AND the previous/next controls with
+   .pagination__link; each grows to the same 44px square at the strip's cost. */
+.pager-strip .pagination__link::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: max(100%, 44px);
+  height: max(100%, 44px);
+  translate: -50% -50%;
+}

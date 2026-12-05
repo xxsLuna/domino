@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import * as ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 import { MESSAGES } from './i18nMessages'
@@ -173,6 +174,27 @@ describe('i18n hygiene', () => {
         'the prefix of its surface (common/welcome/app/up/maker/set/graph/rt/crash/load/ui.…), ' +
         `translate it in ko/en/zh/ja/ru, and render it with t('key').\n${found.join('\n')}`
     ).toEqual([])
+  })
+
+  it('names every dialog close control in the UI language', () => {
+    // HeroUI's CloseButton hardcodes the English name "Close"; every close
+    // control the app renders must override it with a catalog label, in all
+    // five languages (the ticket: a Korean UI must not shout "Close").
+    for (const lang of ['ko', 'en', 'zh', 'ja', 'ru'] as const) {
+      expect(MESSAGES[lang]['common.close'].trim(), lang).not.toBe('')
+      expect(MESSAGES[lang]['ui.searchClear'].trim(), lang).not.toBe('')
+    }
+    expect(MESSAGES.ko['common.close']).toBe('닫기')
+    expect(MESSAGES.en['common.close']).toBe('Close')
+    for (const file of ['./screens/Runtime.tsx', './screens/Settings.tsx', './screens/PageGraphDialog.tsx']) {
+      const source = readFileSync(new URL(file, import.meta.url), 'utf8')
+      const bare = (source.match(/<Modal\.CloseTrigger(\s*)\/>/g) ?? []).length
+      const labeled = (
+        source.match(/<Modal\.CloseTrigger aria-label=\{t\('common\.close'\)} \/>/g) ?? []
+      ).length
+      expect(bare, `${file} keeps an unlabelled Modal.CloseTrigger`).toBe(0)
+      expect(labeled, `${file} labels its Modal.CloseTrigger`).toBeGreaterThan(0)
+    }
   })
 
   it('has no hardcoded aria-label or title strings in scanned UI sources', () => {

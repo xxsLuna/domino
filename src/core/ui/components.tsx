@@ -1223,7 +1223,9 @@ export function SearchField({
           placeholder={placeholder ?? 'Search…'}
           aria-label={controlLabel(label)}
         />
-        <HSearchField.ClearButton />
+        {/* HeroUI's clear control is a CloseButton with a hardcoded English
+            "Close" — name it through the catalog so it follows the UI language. */}
+        <HSearchField.ClearButton aria-label={translate('ui.searchClear')} />
       </HSearchField.Group>
     </HSearchField>
   )
@@ -1327,6 +1329,8 @@ export function Button({
   confirmText,
   cancelText,
   disabled,
+  stateKey,
+  delta,
   nodeName,
   nodeId
 }: NodeProps & {
@@ -1340,6 +1344,9 @@ export function Button({
   confirmText?: string
   cancelText?: string
   disabled?: boolean
+  /** Client-side state widget (see Runtime.applyLocalState). */
+  stateKey?: string
+  delta?: unknown
 }) {
   const runtime = useRuntime()
   const inForm = useContext(FormContext)
@@ -1353,6 +1360,10 @@ export function Button({
   // data); secondary actions like "Cancel" stay plain clicks.
   const submits = buttonSubmits({ type, variant }, inForm)
   const s = size === 'sm' || size === 'lg' ? size : density
+  // A −/+ state stepper is a repeated touch target: give it the enlarged
+  // (44×44) hit area and the spacing its enlarged square needs to not reach
+  // the control above/below. Visual size is untouched.
+  const stepper = typeof stateKey === 'string' && Number.isFinite(Number(delta))
   const caption = text(label || 'Button')
 
   const act = (): void => {
@@ -1379,7 +1390,8 @@ export function Button({
     variant: v,
     size: s,
     fullWidth: truthy(fullWidth) || cell.fill,
-    isDisabled: truthy(disabled)
+    isDisabled: truthy(disabled),
+    className: stepper ? 'state-step hit-44' : undefined
   } as const
 
   if (confirm) {
@@ -2277,7 +2289,7 @@ function PagerStrip({
 }) {
   const { bp } = useLayout()
   return (
-    <HPagination size="sm" className="justify-center" aria-label={translate('ui.pager.label')}>
+    <HPagination size="sm" className="justify-center pager-strip" aria-label={translate('ui.pager.label')}>
       <HPagination.Content>
         <HPagination.Item>
           <HPagination.Previous
