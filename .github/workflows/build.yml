@@ -226,46 +226,47 @@ jobs:
             exit 0
           fi
           shopt -s nullglob
-          # Six assets, one per platform. GitHub's default shell is
-          # bash -eo pipefail (no -u), so an empty or short FILES array
-          # expands to almost nothing and gh release create publishes the
-          # release anyway — with zero assets, or two on a half-uploaded
-          # artifact set. A published release missing its files silently
-          # tells every auto-updater "no update", so count first and refuse
-          # the create call unless the complete set is here.
-          FILES=(dist-release/*.dmg dist-release/*.zip dist-release/*.exe \
-                 dist-release/*.AppImage dist-release/*.deb dist-release/*.apk)
-          if [ "${#FILES[@]}" -ne 6 ]; then
-            echo "::error::expected 6 release assets, found ${#FILES[@]}"
-            ls -l dist-release/ || true
-            exit 1
-          fi
-          # The count must also be the right MIX: one file per platform,
-          # matched by its name pattern. Two .dmgs and a spare .apk can
-          # still sum to six; only one real asset per platform is a
-          # complete release.
-          MIX=1
+          # The release must carry every platform's installer. GitHub's
+          # default shell is bash -eo pipefail (no -u), so an empty or
+          # short FILES array expands to almost nothing and gh release
+          # create would publish the release anyway — with zero assets, or
+          # half of them, silently telling every auto-updater "no update".
+          # Match each kind by name pattern and require exactly one match:
+          # a missing kind is an incomplete release, a duplicated kind is
+          # two builds fighting over one slot. FILES is built ONLY from
+          # these six patterns, so nothing else dist-release may hold
+          # (.blockmap, .yml, …) can be counted or published.
+          MISSING=""
+          DUPLICATE=""
+          FILES=()
           for pattern in \
-            'dist-release/*.dmg' \
-            'dist-release/*-mac.zip' \
-            'dist-release/*-win-*.exe' \
-            'dist-release/*.AppImage' \
-            'dist-release/*_amd64.deb' \
-            'dist-release/*-android.apk'
+            '*.dmg' \
+            '*-mac.zip' \
+            '*-win-*.exe' \
+            '*.AppImage' \
+            '*_amd64.deb' \
+            '*-android.apk'
           do
-            matches=( $pattern )
-            if [ "${#matches[@]}" -ne 1 ]; then
-              echo "expected exactly one asset matching $pattern, found ${#matches[@]}"
-              MIX=0
+            matches=( dist-release/$pattern )
+            if [ "${#matches[@]}" = 0 ]; then
+              MISSING="$MISSING${MISSING:+, }$pattern"
+            elif [ "${#matches[@]}" != 1 ]; then
+              DUPLICATE="$DUPLICATE${DUPLICATE:+, }$pattern (${#matches[@]} matches)"
             fi
+            FILES+=("${matches[@]}")
           done
-          if [ "$MIX" = 0 ]; then
-            echo "::error::release assets are not one per platform (see lines above); refusing to create $TAG"
+          if [ -n "$MISSING" ] || [ -n "$DUPLICATE" ]; then
+            if [ -n "$MISSING" ]; then
+              echo "::error::missing release assets: $MISSING"
+            fi
+            if [ -n "$DUPLICATE" ]; then
+              echo "::error::duplicate release assets: $DUPLICATE"
+            fi
             ls -l dist-release/ || true
             exit 1
           fi
-          echo "attaching ${#FILES[@]} release assets:"
-          ls -l "${FILES[@]}"
+          echo "release assets (${#FILES[@]}):"
+          printf '%s\n' "${FILES[@]}"
           gh release create "$TAG" "${FILES[@]}" \
             --draft \
             --target "$GITHUB_SHA" \
