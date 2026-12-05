@@ -1,0 +1,32 @@
+data: {"id":"005043db-dc0f-42fd-b298-525da6989a23_2u544ag6csaguuaxvk_aac0f39fdc5346e8976765d25fe9daf2","choices":[{"delta":{"content":"","role":"assistant","tool_calls":null,"reasoning_content":null},"finish_reason":null,"index":0}],"created":1796471699,"model":"mimo-v2.6-flash","object":"chat.completion.chunk"}
+
+data: {"id":"005043db-dc0f-42fd-b298-525da6989a23_2u544ag6csaguuaxvk_aac0f39fdc5346e8976765d25fe9daf2","choices":[{"delta":{"content":null,"role":null,"tool_calls":null,"reasoning_content":"The previous render was"},"finish_reason":null,"index":0}],"created":1796471699,"model":"mimo-v2.6-flash","object":"chat.completion.chunk"}
+
+data: {"id":"005043db-dc0f-42fd-b298-525da6989a23_2u544ag6csaguuaxvk_aac0f39fdc5346e8976765d25fe9daf2","choices":[{"delta":{"content":null,"role":null,"tool_calls":null,"reasoning_content":" repaired. I"},"finish_reason":null,"index":0}],"created":1796471700,"model":"mimo-v2.6-flash","object":"chat.completion.chunk"}
+
+data: {"id":"005043db-dc0f-42fd-b298-525da6989a23_2u544ag6csaguuaxvk_aac0f39fdc5346e8976765d25fe9daf2","choices":[{"delta":{"content":null,"role":null,"tool_calls":null,"reasoning_content":" should re"},"finish_reason":null,"index":0}],"created":1796471700,"model":"mimo-v2.6-flash","object":"chat.completion.chunk"}
+
+data: {"id":"005043db-dc0f-42fd-b298-525da6989a23_2u544ag6csaguuaxvk_aac0f39fdc5346e8976765d25fe9daf2","choices":[{"delta":{"content":null,"role":null,"tool_calls":null,"reasoning_content":"-send"},"finish_reason":null,"index":0}],"created":1796471700,"model":"mimo-v2.6-flash","object":"chat.completion.chunk"}
+
+data: {"id":"005043db-dc0f-42fd-b298-525da6989a23_2u544ag6csaguuaxvk_aac0f39fdc5346e8976765d25fe9daf2","choices":[{"delta":{"content":null,"role":null,"tool_calls":null,"reasoning_content":" the login page as"},"finish_reason":null,"index":0}],"created":1796471700,"model":"mimo-v2.6-flash","object":"chat.completion.chunk"}
+
+data: {"id":"005043db-dc0f-42fd-b298-525da6989a23_2u544ag6csaguuaxvk_aac0f39fdc5346e8976765d25fe9daf2","choices":[{"delta":{"content":null,"role":null,"tool_calls":null,"reasoning_content":" a clean JSON object"},"finish_reason":null,"index":0}],"created":1796471700,"model":"mimo-v2.6-flash","object":"chat.completion.chunk"}
+
+data: {"id":"005043db-dc0f-42fd-b298-525da6989a23_2u544ag6csaguuaxvk_aac0f39fdc5346e8976765d25fe9daf2","choices":[{"delta":{"content":null,"role":null,"tool_calls":null,"reasoning_content":"."},"finish_reason":null,"index":0}],"created":1796471700,"model":"mimo-v2.6-flash","object":"chat.completion.chunk"}
+
+data: {"id":"005043db-dc0f-42fd-b298-525da6989a23_2u544ag6csaguuaxvk_aac0f39fdc5346e8976765d25fe9daf2","choices":[{"delta":{"content":null,"role":null,"tool_calls":[{"index":0,"id":"call_50e3734f265d4663aa966d91","function":{"arguments":"","name":"render_ui"},"type":"function"}],"reasoning_content":null},"finish_reason":null,"index":0}],"created":1796471700,"model":"mimo-v2.6-flash","object":"chat.completion.chunk"}
+
+data: {"id":"005043db-dc0f-42fd-b298-525da6989a23_2u544ag6csaguuaxvk_aac0f39fdc5346e8976765d25fe9daf2","choices":[{"delta":{"content":null,"role":null,"tool_calls":[{"index":0,"id":null,"function":{"arguments":"{\"spec\": ","name":null},"type":"function"}],"reasoning_content":null},"finish_reason":null,"index":0}],"created":1796471700,"model":"mimo-v2.6-flash","object":"chat.completion.chunk"}
+
+: PROCESSING
+
+data: {"id":"005043db-dc0f-42fd-b298-525da6989a23_2u544ag6csaguuaxvk_aac0f39fdc5346e8976765d25fe9daf2","choices":[{"delta":{"content":null,"role":null,"tool_calls":[{"index":0,"id":null,"function":{"arguments":"{\"version\": 1, \"page\": \"login\", \"nav\": [], \"pages\": [{\"id\": \"login\", \"name\": \"Sign in\", \"layout\": [{\"name\": \"Card\", \"id\": \"login-card\", \"grid\": {\"x\": 4, \"y\": 0, \"w\": 4, \"h\": 1}, \"props\": {\"title\": \"Welcome back\", \"description\": \"Sign in to PlanGate to manage your plan, billing, and upgrades.\", \"icon\": \"lock\"}, \"children\": [{\"name\": \"Form\", \"id\": \"login-form\", \"props\": {\"title\": \"Sign in\", \"description\": \"Enter your account credentials to continue.\", \"columns\": 1, \"submitText\": \"Sign in\"}, \"children\": [{\"name\": \"Input\", \"id\": \"email\", \"props\": {\"label\": \"Email\", \"name\": \"email\", \"type\": \"email\", \"placeholder\": \"you@example.com\", \"icon\": \"email\", \"required\": true}}, {\"name\": \"Input\", \"id\": \"password\", \"props\": {\"label\": \"Password\", \"name\": \"password\", \"type\": \"password\", \"placeholder\": \"••••••••\", \"icon\": \"lock\", \"required\": true}}, {\"name\": \"Checkbox\", \"id\": \"remember\", \"props\": {\"label\": \"Remember me\", \"name\": \"remember\", \"description\": \"Keep me signed in on this device.\"}}, {\"name\": \"Button\", \"id\": \"signin\", \"props\": {\"text\": \"Sign in\", \"variant\": \"primary\", \"icon\": \"login\", \"fullWidth\": true}}]}]}]}]}","name":null},"type":"function"}],"reasoning_content":null},"finish_reason":null,"index":0}],"created":1796471707,"model":"mimo-v2.6-flash","object":"chat.completion.chunk"}
+
+data: {"id":"005043db-dc0f-42fd-b298-525da6989a23_2u544ag6csaguuaxvk_aac0f39fdc5346e8976765d25fe9daf2","choices":[{"delta":{"content":null,"role":null,"tool_calls":[{"index":0,"id":null,"function":{"arguments":"}","name":null},"type":"function"}],"reasoning_content":null},"finish_reason":null,"index":0}],"created":1796471707,"model":"mimo-v2.6-flash","object":"chat.completion.chunk"}
+
+data: {"id":"005043db-dc0f-42fd-b298-525da6989a23_2u544ag6csaguuaxvk_aac0f39fdc5346e8976765d25fe9daf2","choices":[{"delta":{"content":null,"role":null,"tool_calls":null,"reasoning_content":null},"finish_reason":"tool_calls","index":0}],"created":1796471707,"model":"mimo-v2.6-flash","object":"chat.completion.chunk","usage":null}
+
+data: {"id":"005043db-dc0f-42fd-b298-525da6989a23_2u544ag6csaguuaxvk_aac0f39fdc5346e8976765d25fe9daf2","choices":[],"created":1796471707,"model":"mimo-v2.6-flash","object":"chat.completion.chunk","usage":{"completion_tokens":395,"prompt_tokens":8508,"total_tokens":8903,"completion_tokens_details":{"reasoning_tokens":0},"prompt_tokens_details":null}}
+
+data: [DONE]
+
