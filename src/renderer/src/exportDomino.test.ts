@@ -1,0 +1,213 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DominoSaveError, dominoSaveFailureMessage, saveDominoFile } from './exportDomino'
+
+/**
+ * The Android export path, without a phone: the confirmed root cause (a
+ * write without `encoding` gets its UTF-8 text base64-decoded), the
+ * write/share step split, the cleanup of a partial file, and which step an
+ * error blames. The Galaxy S23 evidence was three 0-byte .domino files and
+ * one generic banner — every test below exists so that situation can never
+ * silently return. The runtime export and the Maker save both land in
+ * saveDominoFile, so pinning this seam pins both paths.
+ */
+
+const mocks = vi.hoisted(() => ({
+  native: false,
+  fs: { writeFile: vi.fn(), stat: vi.fn(), deleteFile: vi.fn() },
+  share: { share: vi.fn() }
+}))
+
+vi.mock('./platform', () => ({ isNativeMobile: () => mocks.native }))
+vi.mock('@capacitor/filesystem', () => ({
+  Filesystem: mocks.fs,
+  Directory: { External: 'EXTERNAL', Cache: 'CACHE' },
+  Encoding: { UTF8: 'utf8', ASCII: 'ascii', UTF16: 'utf16' }
+}))
+vi.mock('@capacitor/share', () => ({ Share: mocks.share }))
+
+const TEXT = 'title: 팀 휴가함\nbody: board export\n비밀 본문 — the file contents'
+const BYTES = new TextEncoder().encode(TEXT).length
+const URI = 'file:///storage/emulated/0/Android/data/ui.domino.runtime/files/NotesBoard.domino'
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  mocks.native = true
+  mocks.fs.writeFile.mockResolvedValue({ uri: URI })
+  mocks.fs.stat.mockResolvedValue({ size: BYTES })
+  mocks.fs.deleteFile.mockResolvedValue(undefined)
+  mocks.share.share.mockResolvedValue({ activityType: '' })
+  vi.spyOn(console, 'info').mockImplementation(() => {})
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
+
+describe('saveDominoFile on web/desktop', () => {
+  it('both export variants click a real blob download and revoke the url', async () => {
+    mocks.native = false
+    const create = vi.fn((..._args: unknown[]): string => 'blob:fake')
+    const revoke = vi.fn()
+    vi.useFakeTimers()
+    for (const name of ['Notes Board', 'Notes Board-app']) {
+      const anchor: { href: string; download: string; clicks: number; click(): void } = {
+        href: '',
+        download: '',
+        clicks: 0,
+        click() {
+          this.clicks++
+        }
+      }
+      vi.stubGlobal('document', { createElement: () => anchor })
+      vi.stubGlobal('URL', { createObjectURL: create, revokeObjectURL: revoke })
+      create.mockClear()
+      revoke.mockClear()
+      await saveDominoFile(name, TEXT)
+      expect(anchor.download).toBe(`${name}.domino`)
+      expect(anchor.href).toBe('blob:fake')
+      expect(anchor.clicks, name).toBe(1) // the click is the download
+      expect((create.mock.calls[0][0] as Blob).size).toBe(new Blob([TEXT]).size)
+      expect(mocks.fs.writeFile, name).not.toHaveBeenCalled()
+      expect(mocks.share.share, name).not.toHaveBeenCalled()
+      expect(revoke).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(1000)
+      expect(revoke).toHaveBeenCalledWith('blob:fake')
+    }
+  })
+})
+
+describe('saveDominoFile on Android', () => {
+  it('writes to the app directory and shares the exact uri the write returned', async () => {
+    await saveDominoFile('팀 휴가함', TEXT)
+    expect(mocks.fs.writeFile).toHaveBeenCalledWith({
+      path: '팀 휴가함.domino',
+      data: TEXT,
+      encoding: 'utf8',
+      directory: 'EXTERNAL',
+      recursive: true
+    })
+    expect(mocks.fs.stat).toHaveBeenCalledWith({ path: '팀 휴가함.domino', directory: 'EXTERNAL' })
+    expect(mocks.share.share).toHaveBeenCalledWith({
+      title: '팀 휴가함.domino',
+      url: URI,
+      dialogTitle: '팀 휴가함.domino'
+    })
+    expect(mocks.fs.deleteFile).not.toHaveBeenCalled()
+  })
+
+  it('pins the encoding: a write without UTF8 is the bug that broke 0.5.2', async () => {
+    // Without `encoding`, the plugin treats the text as base64, creates the
+    // file, and throws decoding it — the 0-byte files on the Galaxy S23.
+    // This assertion must fail the test suite, not the phone.
+    await saveDominoFile('NotesBoard', TEXT)
+    const call = mocks.fs.writeFile.mock.calls[0][0]
+    expect(call.encoding).toBe('utf8')
+    // And it is the text passed straight through, not hand-baked base64.
+    expect(call.data).toBe(TEXT)
+  })
+
+  it('collapses the characters the filesystem refuses out of the file name', async () => {
+    await saveDominoFile('a/b\\c:d*e?f"g<h>i', TEXT)
+    expect(mocks.fs.writeFile.mock.calls[0][0].path).toBe('a-b-c-d-e-f-g-h-i.domino')
+  })
+
+  it('a write that throws is a WRITE failure and its leftover is deleted', async () => {
+    mocks.fs.writeFile.mockRejectedValue(new Error('bad base-64'))
+    const err = await saveDominoFile('NotesBoard', TEXT).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(DominoSaveError)
+    expect((err as DominoSaveError).phase).toBe('write')
+    expect((err as DominoSaveError).reason).toContain('bad base-64')
+    expect(mocks.fs.deleteFile).toHaveBeenCalledWith({
+      path: 'NotesBoard.domino',
+      directory: 'EXTERNAL'
+    })
+    expect(mocks.share.share).not.toHaveBeenCalled()
+  })
+
+  it('a 0-byte leftover from a silent failed write fails the write step too', async () => {
+    mocks.fs.stat.mockResolvedValue({ size: 0 })
+    const err = await saveDominoFile('NotesBoard', TEXT).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(DominoSaveError)
+    expect((err as DominoSaveError).phase).toBe('write')
+    expect((err as DominoSaveError).reason).toContain('wrote 0 of')
+    expect(mocks.fs.deleteFile).toHaveBeenCalled()
+    expect(mocks.share.share).not.toHaveBeenCalled()
+  })
+
+  it('catches a short write, not just an empty one: chars are not bytes', async () => {
+    // A size counted in characters would look "written" for this Korean text
+    // while the bytes fell short.
+    expect(TEXT.length).toBeLessThan(BYTES)
+    mocks.fs.stat.mockResolvedValue({ size: TEXT.length })
+    const err = await saveDominoFile('NotesBoard', TEXT).catch((e: unknown) => e)
+    expect((err as DominoSaveError).reason).toContain(`of ${BYTES} bytes`)
+    expect(mocks.fs.deleteFile).toHaveBeenCalled()
+  })
+
+  it('dismissing the share sheet is an answer, not a failure', async () => {
+    mocks.share.share.mockRejectedValue(new Error('Share canceled'))
+    await expect(saveDominoFile('NotesBoard', TEXT)).resolves.toBeUndefined()
+    expect(mocks.fs.deleteFile).not.toHaveBeenCalled() // the file stands
+  })
+
+  it('a failing share blames the SHARE step and keeps the written file', async () => {
+    mocks.share.share.mockRejectedValue(new Error('Unsupported url'))
+    const err = await saveDominoFile('NotesBoard', TEXT).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(DominoSaveError)
+    expect((err as DominoSaveError).phase).toBe('share')
+    expect((err as DominoSaveError).reason).toContain('Unsupported url')
+    expect(mocks.fs.deleteFile).not.toHaveBeenCalled()
+  })
+
+  it('the console lines carry step, directory and byte length — never the file text', async () => {
+    await saveDominoFile('NotesBoard', TEXT)
+    const infos = (console.info as ReturnType<typeof vi.fn>).mock.calls.flat().join('\n')
+    expect(infos).toContain('write=ok dir=external')
+    expect(infos).toContain(`bytes=${BYTES}`)
+
+    mocks.fs.writeFile.mockRejectedValue(new Error('bad base-64'))
+    await saveDominoFile('NotesBoard', TEXT).catch(() => undefined)
+    const warns = (console.warn as ReturnType<typeof vi.fn>).mock.calls.flat().join('\n')
+    expect(warns).toContain('write=fail dir=external')
+    expect(warns).toContain(`bytes=${BYTES}`)
+    expect(warns).toContain('bad base-64')
+    expect(warns).not.toContain('board export') // contents stay out of the log
+  })
+
+  it('clips a runaway error message out of the banner', async () => {
+    mocks.share.share.mockRejectedValue(new Error('x'.repeat(500)))
+    const err = await saveDominoFile('NotesBoard', TEXT).catch((e: unknown) => e)
+    expect((err as DominoSaveError).reason.length).toBeLessThanOrEqual(200)
+    expect((err as DominoSaveError).reason.endsWith('…')).toBe(true)
+  })
+})
+
+describe('dominoSaveFailureMessage', () => {
+  const translate = (key: string, params?: Record<string, string | number>): string =>
+    `${key}:${params?.msg ?? ''}`
+
+  it('blames the write step in its own translated line', () => {
+    const err = new DominoSaveError('write', 'CapacitorException: bad base-64')
+    expect(dominoSaveFailureMessage(err, translate)).toBe(
+      'rt.exportWriteFail:CapacitorException: bad base-64'
+    )
+  })
+
+  it('blames the share step in its own translated line', () => {
+    const err = new DominoSaveError('share', 'CapacitorException: Unsupported url')
+    expect(dominoSaveFailureMessage(err, translate)).toBe(
+      'rt.exportShareFail:CapacitorException: Unsupported url'
+    )
+  })
+
+  it('leaves a source-load failure to the caller — the source-missing line stands', () => {
+    // The Galaxy S23 showed the source-missing banner for a WRITE failure.
+    // A failure that is not a save step (the definition could not be read)
+    // must keep reporting exactly that message, never a write error.
+    const loadFailure = new Error('404 Not Found')
+    expect(dominoSaveFailureMessage(loadFailure, translate)).toBeNull()
+  })
+})
