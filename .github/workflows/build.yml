@@ -226,16 +226,20 @@ jobs:
             exit 0
           fi
           shopt -s nullglob
-          # The release must carry every platform's installer. GitHub's
-          # default shell is bash -eo pipefail (no -u), so an empty or
-          # short FILES array expands to almost nothing and gh release
-          # create would publish the release anyway — with zero assets, or
-          # half of them, silently telling every auto-updater "no update".
-          # Match each kind by name pattern and require exactly one match:
-          # a missing kind is an incomplete release, a duplicated kind is
-          # two builds fighting over one slot. FILES is built ONLY from
-          # these six patterns, so nothing else dist-release may hold
-          # (.blockmap, .yml, …) can be counted or published.
+          # The release must carry every platform's installer, and only
+          # the six kinds the updater knows. GitHub's default shell is
+          # bash -eo pipefail (no -u), so an empty or short FILES array
+          # expands to almost nothing and gh release create would publish
+          # the release anyway — silently telling every auto-updater "no
+          # update". FILES is collected from these six patterns ONLY: a
+          # seventh file of another kind (.blockmap, .yml, anything)
+          # never enters the list and is never published.
+          # Both checks must hold: the total is exactly six AND each
+          # pattern matches exactly once. A missing kind is an incomplete
+          # release; a duplicate is two builds fighting over one slot
+          # (and the updater's suffix find()); a set that outgrows the
+          # list — e.g. a two-architecture mac build — must fail the job,
+          # the pattern list gets updated deliberately at that point.
           MISSING=""
           DUPLICATE=""
           FILES=()
@@ -255,13 +259,20 @@ jobs:
             fi
             FILES+=("${matches[@]}")
           done
-          if [ -n "$MISSING" ] || [ -n "$DUPLICATE" ]; then
-            if [ -n "$MISSING" ]; then
-              echo "::error::missing release assets: $MISSING"
-            fi
-            if [ -n "$DUPLICATE" ]; then
-              echo "::error::duplicate release assets: $DUPLICATE"
-            fi
+          FAILED=0
+          if [ "${#FILES[@]}" -ne 6 ]; then
+            echo "::error::expected 6 release assets, found ${#FILES[@]}"
+            FAILED=1
+          fi
+          if [ -n "$MISSING" ]; then
+            echo "::error::missing release assets: $MISSING"
+            FAILED=1
+          fi
+          if [ -n "$DUPLICATE" ]; then
+            echo "::error::duplicate release assets: $DUPLICATE"
+            FAILED=1
+          fi
+          if [ "$FAILED" = 1 ]; then
             ls -l dist-release/ || true
             exit 1
           fi
