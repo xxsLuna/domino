@@ -49,6 +49,42 @@
   --sab: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
   --sal: var(--safe-area-inset-left, env(safe-area-inset-left, 0px));
   --sar: var(--safe-area-inset-right, env(safe-area-inset-right, 0px));
+  /* HeroUI sizes its overlays (modal/sheet/alert-dialog backdrops and
+     containers) against this variable and caps dialogs by it. Undeclared it
+     resolves to nothing and every overlay height falls back to auto, so a
+     tall dialog grows past both screen edges. dvh tracks the visual
+     viewport: when the Android keyboard opens, the cap shrinks with it. */
+  --visual-viewport-height: 100dvh;
+}
+
+/* ---------------------------- overlays (modals) ----------------------------
+ * Every modal, sheet and full-screen dialog portals onto the page, outside
+ * the shell's own safe-area padding, and on edge-to-edge Android the WebView
+ * runs under the status and navigation bars. So the ONE place the insets are
+ * added is the overlay container's margin: the consent modal, settings,
+ * export/share and diagnostics dialogs, the composer, the palette, the form
+ * sheet and the page graph all pick the clearance up here, and nothing ever
+ * sits under the clock or the gesture bar again. The dialog is capped by the
+ * padded box (its max-height resolves against the container's content box)
+ * and scrolls inside — a modal can no longer fill the screen edge to edge.
+ * Web and desktop: the insets are 0 and the margins are exactly what they
+ * were, so those builds keep their current look to the pixel. */
+.modal__container {
+  padding: calc(1rem + var(--sat)) calc(1rem + var(--sar)) calc(1rem + var(--sab))
+    calc(1rem + var(--sal));
+}
+@media (min-width: 640px) {
+  /* the library's wide gutter (sm:p-10), plus any insets (never zero on a
+     notched desktop display, 0px in practice on a normal one) */
+  .modal__container {
+    padding: calc(2.5rem + var(--sat)) calc(2.5rem + var(--sar)) calc(2.5rem + var(--sab))
+      calc(2.5rem + var(--sal));
+  }
+}
+/* Edge-to-edge variants trade the gutter for the insets alone — doubled class
+   so this outranks the wide-screen rule above, which a media query cannot. */
+.modal__container.modal__container--full {
+  padding: var(--sat) var(--sar) var(--sab) var(--sal);
 }
 
 /* Edge to edge: the app paints behind the status bar; content starts below it. */
@@ -1337,10 +1373,12 @@
   color: var(--muted-fg, #6b7280);
 }
 
-/* Phone-only turn status pill (app bar has no room for a status line). */
+/* Phone-only turn status pill (app bar has no room for a status line).
+   --sat, not bare env(): Capacitor's injected insets are the Android source
+   of truth, and env() alone reads 0 on WebViews without native pass-through. */
 .turn-status {
   position: fixed;
-  top: calc(env(safe-area-inset-top, 0px) + 60px);
+  top: calc(var(--sat) + 60px);
   left: 50%;
   transform: translateX(-50%);
   z-index: 40;
