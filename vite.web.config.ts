@@ -271,7 +271,14 @@ function relayPlugin(): Plugin {
     }
 
     const controller = new AbortController()
-    req.on('close', () => controller.abort())
+    // The caller can vanish two ways the stack reports differently: the
+    // request aborted, or the response socket destroyed mid-stream. Watch
+    // both — a relay that holds the upstream open after the client left
+    // keeps a request that was just cancelled alive on the backend.
+    const stopUpstream = (): void => controller.abort()
+    req.on('close', stopUpstream)
+    res.on('close', stopUpstream)
+    res.on('error', stopUpstream)
     try {
       let current = target
       let response: Response | undefined
@@ -313,7 +320,10 @@ function relayPlugin(): Plugin {
       }
       res.end()
     } catch {
-      if (controller.signal.aborted) return
+      // Gone already — the client left (abort/destroy) or the response was
+      // already answered (headers out on a half-streamed body): nothing left
+      // to report. Setting a 502 on a sent response would throw here.
+      if (controller.signal.aborted || res.headersSent || res.destroyed) return
       // Static text: undici's error strings quote DNS names, ports and
       // internal hosts — noise to the app, a map of the LAN to anything
       // that can read a response.
