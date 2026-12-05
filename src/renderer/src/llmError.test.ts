@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { LLMAnswerStallError } from '@core/llm/sse'
 import { humanLlmError } from './llmError'
+import { MESSAGES } from './i18nMessages'
 
 const t = (key: string, params?: Record<string, string | number>): string =>
   `${key}${params ? ` ${JSON.stringify(params)}` : ''}`
@@ -18,9 +20,18 @@ describe('humanLlmError', () => {
   })
 
   it('names a provider that stopped sending an answer as its own failure', () => {
-    expect(
-      humanLlmError('LLM answer stalled: provider stopped sending an answer for 60s', t)
-    ).toEqual({ message: 'rt.errAnswerStall {"s":"60"}' })
+    const err = new LLMAnswerStallError(60_000)
+    // The line a stall prints: the class, and the window length, and nothing
+    // else — no payload text, no key, nothing that would need redacting.
+    expect(err.message).toBe('LLM answer stalled: provider stopped sending an answer for 60s')
+    expect(humanLlmError(err.message, t)).toEqual({ message: 'rt.errAnswerStall {"s":"60"}' })
+  })
+
+  it('carries the answer-stall sentence in every language, seconds and all', () => {
+    for (const [lang, dict] of Object.entries(MESSAGES)) {
+      expect(dict['rt.errAnswerStall'], lang).toContain('{s}')
+      expect(dict['rt.errAnswerStall'].trim(), lang).not.toBe('')
+    }
   })
 
   it('keeps a 5xx provider paragraph as the secondary detail', () => {

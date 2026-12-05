@@ -26,6 +26,35 @@ export function modelTakesReasoning(model: string): boolean {
 }
 
 /**
+ * Whether a streamed request on this model can legitimately deliver NO answer
+ * payload for minutes — the shape the answer-payload window must not police
+ * (window off, byte window + hard cap as before). The reading per wire, from
+ * the adapters themselves:
+ * - chat-completions: the adapter parses only `delta.content` and
+ *   `delta.tool_calls` (openai.ts), and while an OpenAI-family reasoning
+ *   model (or any model this request sent a reasoning knob to) is thinking,
+ *   the official stream can legally carry only comment keep-alives — the
+ *   chat-completions wire has no reasoning-summary knob, so nothing needs to
+ *   be emitted until an answer token exists.
+ * - responses: same, and stronger — the adapter consumes only the
+ *   `response.*` events listed in its switch (responses.ts), the request
+ *   asks for an effort level but NO reasoning summary, and while a reasoning
+ *   item is in flight the API may deliver only `keepalive` events (which the
+ *   SSE reader rightly refuses to count as progress) for minutes.
+ * - anthropic: NOT this shape — extended thinking streams every thought token
+ *   as a `content_block_delta`/`thinking_delta` payload, and the adapter
+ *   depends on that stream to capture signatures at all (anthropic.ts), so a
+ *   thinking Anthropic stream keeps delivering payloads and keeps the window.
+ * A request with no reasoning knob on a classic model is also not this shape:
+ * the answer is what the provider was asked for immediately, and the field
+ * stall this watchdog exists for looked exactly like payload silence with
+ * bytes still flowing.
+ */
+export function canStreamPayloadSilent(model: string, reasoningAsked: boolean): boolean {
+  return reasoningAsked || isOpenAIReasoningModel(model)
+}
+
+/**
  * Qwen3-generation chat models: hybrid thinkers served by vLLM-style
  * backends, which DEFAULT TO THINKING and answer `reasoning_effort:"none"`
  * with a genuinely thoughtless completion. Screen generation is mechanical

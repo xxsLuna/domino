@@ -50,6 +50,11 @@ export interface StreamGuard {
   signal: AbortSignal
   /** Silence window for the body (see sseData). */
   idleMs: number
+  /**
+   * Answer-payload window handed to sseData (see LLM_PAYLOAD_IDLE_TIMEOUT_MS);
+   * non-finite = the window is off for this stream.
+   */
+  payloadIdleMs: number
   /** Drop the timers and the caller-signal listener once the stream is done. */
   release(): void
 }
@@ -58,6 +63,8 @@ export interface OpenStreamOptions {
   signal?: AbortSignal
   idleMs?: number
   timeoutMs?: number
+  /** Answer-payload window for the body (default LLM_PAYLOAD_IDLE_TIMEOUT_MS). */
+  payloadIdleMs?: number
 }
 
 /**
@@ -115,6 +122,7 @@ export async function openStream(
   const guard: StreamGuard = {
     signal: ctl.signal,
     idleMs,
+    payloadIdleMs: opts.payloadIdleMs ?? LLM_PAYLOAD_IDLE_TIMEOUT_MS,
     release: () => {
       clearTimeout(hardTimer)
       caller?.removeEventListener('abort', onCallerAbort)
@@ -232,7 +240,8 @@ export interface SseOptions {
    * Fail when no answer PAYLOAD is delivered to the consumer for this long
    * (default LLM_PAYLOAD_IDLE_TIMEOUT_MS), even if keep-alives keep the byte
    * window satisfied. The two are independent guards; whichever window runs
-   * out first aborts the stream.
+   * out first aborts the stream. Non-finite or non-positive turns the
+   * watchdog off for this stream entirely.
    */
   payloadIdleMs?: number
   /** Stop reading as soon as this aborts (its reason is thrown). */
@@ -285,7 +294,11 @@ export async function* sseData(res: Response, opts: SseOptions = {}): AsyncGener
   const reader = res.body?.getReader()
   if (!reader) throw new Error('response has no body')
   const idleMs = opts.idleMs ?? LLM_IDLE_TIMEOUT_MS
-  const payloadIdleMs = opts.payloadIdleMs ?? LLM_PAYLOAD_IDLE_TIMEOUT_MS
+  const payloadIdle = opts.payloadIdleMs ?? LLM_PAYLOAD_IDLE_TIMEOUT_MS
+  // A non-finite or non-positive window turns the watchdog off for this
+  // stream: the shape is one where a payload-silent provider is honest (see
+  // canStreamPayloadSilent), and the byte window + hard cap stay the guard.
+  const payloadWindow = Number.isFinite(payloadIdle) && payloadIdle > 0 ? payloadIdle : 0
   const signal = opts.signal
   const decoder = new TextDecoder()
   let buffer = ''
@@ -296,11 +309,14 @@ export async function* sseData(res: Response, opts: SseOptions = {}): AsyncGener
   try {
     for (;;) {
       const quietFor = Date.now() - lastPayloadAt
-      if (quietFor >= payloadIdleMs) throw new LLMAnswerStallError(payloadIdleMs)
-      const deadline = answerDeadline(payloadIdleMs - quietFor)
+      if (payloadWindow > 0 && quietFor >= payloadWindow)
+        throw new LLMAnswerStallError(payloadWindow)
+      const deadline =
+        payloadWindow > 0 ? answerDeadline(payloadWindow - quietFor) : undefined
       let chunk: ReadableStreamReadResult<Uint8Array>
       try {
-        chunk = await Promise.race([readWithin(reader, idleMs, signal), deadline.promise])
+        const read = readWithin(reader, idleMs, signal)
+        chunk = deadline ? await Promise.race([read, deadline.promise]) : await read
       } catch (err) {
         if (signal?.aborted) throw abortReason(signal)
         if (err instanceof LLMStallError) throw err
@@ -309,7 +325,7 @@ export async function* sseData(res: Response, opts: SseOptions = {}): AsyncGener
         const msg = err instanceof Error ? err.message : String(err)
         throw new LLMRequestError(`LLM stream interrupted: ${msg}`, { retryable: true })
       } finally {
-        deadline.cancel()
+        deadline?.cancel()
       }
       if (chunk.done) break
       buffer += decoder.decode(chunk.value, { stream: true })

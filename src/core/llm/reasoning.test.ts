@@ -8,6 +8,7 @@ import {
   anthropicOmitsTemperature,
   anthropicSamplingDefaultOnly,
   anthropicThinkingAlwaysOn,
+  canStreamPayloadSilent,
   claudeModelInfo,
   anthropicMaxTokens,
   effectiveReasoning,
@@ -17,6 +18,7 @@ import {
   nextReasoningLevel,
   openaiReasoningEffort
 } from './reasoning'
+import { LLMAnswerStallError } from './sse'
 import type { ChatRequest, LLMConfig } from './types'
 
 /** Captures the JSON body each adapter posts, and replies with a bare done stream. */
@@ -422,5 +424,97 @@ describe('anthropic adapter extended thinking', () => {
       baseUrl: 'https://llm.test'
     })
     expect(body().max_tokens).toBe(8_192)
+  })
+})
+
+describe('answer-payload window per adapter shape', () => {
+  /** A stream: one real payload, then comment keep-alives for ~200 ms, close. */
+  function keepAlivingBody(firstPayload: string, count = 20): Response {
+    const enc = new TextEncoder()
+    let n = 0
+    let gone = false
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(enc.encode(firstPayload))
+        },
+        pull(c) {
+          return new Promise<void>((resolve) => {
+            setTimeout(() => {
+              if (gone) return resolve()
+              if (n < count) c.enqueue(enc.encode(`: ping ${n++}\n\n`))
+              else c.close()
+              resolve()
+            }, 10)
+          })
+        },
+        cancel() {
+          gone = true
+        }
+      }),
+      { status: 200 }
+    )
+  }
+
+  /** Run one adapter over a keep-alive-only stream with a 50 ms answer window. */
+  async function runWindow(cfg: LLMConfig): Promise<unknown> {
+    setHttpFetch(async () => keepAlivingBody('data: {"x":1}\n\n'))
+    try {
+      for await (const _ of createAdapter(cfg).chat({ ...REQ, payloadIdleTimeoutMs: 50 })) void _
+      return null
+    } catch (err) {
+      return err
+    }
+  }
+
+  const base = { apiKey: 'k', baseUrl: 'https://llm.test/v1' }
+
+  it('chat_completions: a classic model on keep-alive-only traffic dies at the window', async () => {
+    const err = await runWindow({ provider: 'chat_completions', model: 'gpt-4o', ...base })
+    expect(err).toBeInstanceOf(LLMAnswerStallError)
+  })
+
+  it('chat_completions: an OpenAI-family reasoning model keeps the window off', async () => {
+    // Silent thinking on this wire is legitimate (no summary exists to flow)
+    // and byte window + hard cap stay the guard, as before the window was.
+    expect(await runWindow({ provider: 'chat_completions', model: 'o3', ...base })).toBeNull()
+  })
+
+  it('chat_completions: a request that sent the reasoning knob keeps the window off', async () => {
+    expect(
+      await runWindow({ provider: 'chat_completions', model: 'deepseek-r1', reasoning: 'low', ...base })
+    ).toBeNull()
+  })
+
+  it('responses: a classic model on keep-alive-only traffic dies at the window', async () => {
+    const err = await runWindow({ provider: 'responses', model: 'gpt-4o', ...base })
+    expect(err).toBeInstanceOf(LLMAnswerStallError)
+  })
+
+  it('responses: a reasoning request keeps the window off (no summary requested)', async () => {
+    expect(
+      await runWindow({ provider: 'responses', model: 'o3', reasoning: 'low', ...base })
+    ).toBeNull()
+  })
+
+  it('anthropic: thinking streams payloads, so the window stays on even for thinking', async () => {
+    // thinking_delta events reset the clock on a thinking stream that is
+    // alive; comment-only traffic past the window is dead just as on any
+    // other wire, and must die.
+    const err = await runWindow({
+      provider: 'anthropic',
+      model: 'claude-sonnet-4-5',
+      reasoning: 'low',
+      apiKey: 'k',
+      baseUrl: 'https://llm.test'
+    })
+    expect(err).toBeInstanceOf(LLMAnswerStallError)
+  })
+
+  it('canStreamPayloadSilent is the shape decision in one place', () => {
+    expect(canStreamPayloadSilent('gpt-4o', false)).toBe(false) // answer due now
+    expect(canStreamPayloadSilent('gpt-4o', true)).toBe(true) // knob sent
+    expect(canStreamPayloadSilent('o3', false)).toBe(true) // thinks regardless
+    expect(canStreamPayloadSilent('gpt-5', true)).toBe(true)
   })
 })

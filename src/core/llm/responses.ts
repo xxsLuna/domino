@@ -1,4 +1,5 @@
 import {
+  canStreamPayloadSilent,
   effectiveReasoning,
   isOpenAIReasoningModel,
   modelTakesReasoning,
@@ -98,6 +99,16 @@ export function createResponsesAdapter(config: LLMConfig): LLMAdapter {
 
   async function* attempt(req: ChatRequest): AsyncGenerator<StreamDelta> {
     const level = effectiveReasoning(config)
+    const reasoningSent = !!(level && modelTakesReasoning(config.model))
+    // A reasoning request on this wire asks for an effort level but NO
+    // summary, and the adapter consumes only the response.* events listed in
+    // its switch below; while a reasoning item is in flight the API may
+    // legally deliver only `keepalive` events — which the payload watchdog
+    // refuses to count as progress — for minutes (see canStreamPayloadSilent).
+    // The window is off for that shape; byte window and hard cap unchanged.
+    const payloadIdleMs = canStreamPayloadSilent(config.model, reasoningSent)
+      ? Number.POSITIVE_INFINITY
+      : req.payloadIdleTimeoutMs
     const body = {
       model: config.model,
       stream: true,
@@ -133,7 +144,7 @@ export function createResponsesAdapter(config: LLMConfig): LLMAdapter {
         },
         body: JSON.stringify(body)
       },
-      { signal: req.signal, idleMs: req.idleTimeoutMs }
+      { signal: req.signal, idleMs: req.idleTimeoutMs, payloadIdleMs }
     )
 
     // item.id (streaming id) → call_id (stable id used in results)
@@ -142,7 +153,11 @@ export function createResponsesAdapter(config: LLMConfig): LLMAdapter {
     let emitted = false
 
     try {
-      for await (const payload of sseData(res, { idleMs: guard.idleMs, signal: guard.signal })) {
+      for await (const payload of sseData(res, {
+        idleMs: guard.idleMs,
+        payloadIdleMs: guard.payloadIdleMs,
+        signal: guard.signal
+      })) {
         let event: ResponsesEvent
         try {
           event = JSON.parse(payload)

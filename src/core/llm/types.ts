@@ -35,9 +35,18 @@ export const LLM_IDLE_TIMEOUT_MS = 90_000
  * screen (seen in the field: 146 chunks, then 66 s of pings, then silence).
  * Keep-alives prove the socket is open, not that the provider is answering —
  * nothing new after this window means the answer stopped, and the stream is
- * aborted as a stall. Chosen well below the byte idle window (90 s) so it
- * always fires first on a keep-alive-only stream, and wide enough that a
- * reasoning model's longest quiet gap between streamed events stays tolerated.
+ * aborted as a stall.
+ *
+ * Why 60 s and not 90: it must stay strictly under the byte window, or a
+ * keep-alive-only stream would trip the byte timer first with the wrong
+ * message — 60 leaves the byte window a clear margin while the payload window
+ * owns the keep-alive case, and 300 s is far past patient. 60 s is also wide
+ * enough for a healthy stream's longest real gap: thinking, tool arguments
+ * and usage chunks all flow as payloads and reset it. A provider whose shape
+ * can legitimately run payload-silent for minutes while reasoning has the
+ * window disabled per request (see canStreamPayloadSilent), and callers can
+ * override it where the stream is opened (ChatRequest.payloadIdleTimeoutMs,
+ * OpenStreamOptions/SseOptions.payloadIdleMs).
  */
 export const LLM_PAYLOAD_IDLE_TIMEOUT_MS = 60_000
 
@@ -170,6 +179,14 @@ export interface ChatRequest {
    * adapter's default (LLM_IDLE_TIMEOUT_MS).
    */
   idleTimeoutMs?: number
+  /**
+   * Override the answer-payload window for THIS request (see
+   * LLM_PAYLOAD_IDLE_TIMEOUT_MS). Adapters ignore it where the model's shape
+   * can legitimately run payload-silent (canStreamPayloadSilent): there the
+   * window is off regardless, because no caller timeout makes a silent
+   * reasoning stream honest.
+   */
+  payloadIdleTimeoutMs?: number
 }
 
 export interface LLMAdapter {
