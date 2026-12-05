@@ -59,8 +59,6 @@ import {
   type ScriptEventOutcome
 } from '@core/domino/script'
 import { dominoFingerprint } from '@core/domino/fingerprint'
-import { parseDomino } from '@core/domino/parse'
-import { withScreensSection } from '@core/domino/sections'
 import {
   allowErrorRoute,
   apiErrorCode,
@@ -214,6 +212,7 @@ import { loadDominoText, type LoadedDomino } from '../loadDomino'
 import { humanLlmError, type BannerError } from '../llmError'
 import { useBackHandler } from '../backStack'
 import { saveDominoFile } from '../exportDomino'
+import { buildAppExport } from '../exportEmbed'
 import { flushStorage, getStorage, onAppHidden, onQuitFlush, onStorageError } from '../platform'
 import { PageGraphDialog } from './PageGraphDialog'
 import { activeLang, LANG_ENGLISH, LANG_NATIVE, t, type Lang } from '../i18n'
@@ -4403,26 +4402,22 @@ export function Runtime({
           if (!known) return
           // The embed is stamped with the definition its screens were built
           // against; a text that no longer matches it would ship screens as
-          // current for a file they do not fit.
-          const parsed = parseDomino(text)
-          if (!parsed.domino || dominoFingerprint(parsed.domino) !== fingerprint) {
+          // current for a file they do not fit. Exporting the very text this
+          // app was parsed from reuses that parse (see exportEmbed), and a
+          // previous embed is replaced wholesale — the file always ships the
+          // screens as they stand right now, and only the [screens] section
+          // goes: [guide], [data], [actions] after it all stay.
+          const out = buildAppExport(
+            loaded,
+            text,
+            known,
+            withoutLearned(graphEdgesRef.current),
+            fingerprint
+          )
+          if (out === null) {
             setError({ message: t('rt.exportFail') })
             return
           }
-          // A previous embed is replaced wholesale — the file always ships
-          // the screens as they stand right now — and only the [screens]
-          // section goes: [guide], [data], [actions] after it all stay.
-          // The [screens] comment is metadata inside a shareable file, not
-          // app chrome: keep it in neutral English so an export reads the
-          // same for recipients and tooling whatever UI language made it.
-          const out = withScreensSection(
-            text,
-            { spec: known, graph: withoutLearned(graphEdgesRef.current), def: fingerprint },
-            [
-              `Exported with the built app — ${known.pages.length} page(s) and their action links are embedded below.`,
-              'Anyone opening this file can run the app as-is, with no LLM or API key.'
-            ]
-          )
           await downloadDomino(out, '-app')
         } catch {
           setError({ message: t('rt.exportFail') })

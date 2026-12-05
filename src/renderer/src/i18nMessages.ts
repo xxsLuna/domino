@@ -39,6 +39,7 @@ const ko = {
   'welcome.loading': '불러오는 중…',
   'welcome.errTitle': '열 수 없습니다',
   'welcome.fileGone': '이 파일은 이 기기에 남아 있지 않습니다. 다시 업로드해 주세요.',
+  'welcome.reopenTooBig': '파일이 너무 커서 여기에 기억하지 못했습니다. 파일에서 다시 열어 주세요.',
   'welcome.makerDesc':
     '만들고 싶은 앱을 자연어로 설명하면, 부족한 정보를 물어본 뒤 .domino 파일을 만들어 드립니다.',
   'welcome.makeNew': '새로 만들기',
@@ -405,6 +406,7 @@ const en: Record<MessageKey, string> = {
   'welcome.loading': 'Loading…',
   'welcome.errTitle': 'Could not open',
   'welcome.fileGone': 'This file is no longer on this device. Please upload it again.',
+  'welcome.reopenTooBig': 'This file is too large to remember here — open it again from the file.',
   'welcome.makerDesc':
     'Describe the app you want in plain words; it asks about anything missing and writes a .domino file for you.',
   'welcome.makeNew': 'Create new',
@@ -765,6 +767,7 @@ const zh: Record<MessageKey, string> = {
   'welcome.loading': '加载中…',
   'welcome.errTitle': '无法打开',
   'welcome.fileGone': '此文件已不在本设备上，请重新上传。',
+  'welcome.reopenTooBig': '文件太大，无法在此记住，请从文件中重新打开。',
   'welcome.makerDesc': '用日常语言描述想要的应用，它会补问缺失信息并生成 .domino 文件。',
   'welcome.makeNew': '新建',
   'welcome.recents': '最近使用的 domino',
@@ -1111,6 +1114,7 @@ const ja: Record<MessageKey, string> = {
   'welcome.loading': '読み込み中…',
   'welcome.errTitle': '開けませんでした',
   'welcome.fileGone': 'このファイルは端末に残っていません。もう一度アップロードしてください。',
+  'welcome.reopenTooBig': 'ファイルが大きすぎてここに記憶できません。ファイルから開き直してください。',
   'welcome.makerDesc':
     '作りたいアプリを自由に説明すると、不足点を確認したうえで .domino ファイルを作成します。',
   'welcome.makeNew': '新規作成',
@@ -1471,6 +1475,7 @@ const ru: Record<MessageKey, string> = {
   'welcome.loading': 'Загрузка…',
   'welcome.errTitle': 'Не удалось открыть',
   'welcome.fileGone': 'Файла больше нет на этом устройстве. Загрузите его заново.',
+  'welcome.reopenTooBig': 'Файл слишком велик, чтобы запомнить его здесь — откройте его снова из файла.',
   'welcome.makerDesc':
     'Опишите приложение своими словами — мастер уточнит недостающее и создаст файл .domino.',
   'welcome.makeNew': 'Создать новое',

@@ -1,7 +1,8 @@
 import { isReasoningLevel } from '../llm/reasoning'
 import type { LLMConfig, ProviderId } from '../llm/types'
 import { PROVIDER_META } from '../llm/types'
-import { sourceKey } from './registry'
+import { inlineRecent, sourceKey } from './registry'
+import { hashContext } from './session'
 
 /**
  * Preferences persisted through a platform KeyValueStorage
@@ -26,11 +27,42 @@ export type DominoSource =
   | { type: 'file'; path: string; text?: string }
   /** Raw file content (web uploads / pasted text) so recents can reopen it. */
   | { type: 'text'; text: string }
+  /**
+   * A text upload too large to keep inline in the recents list, remembered
+   * by content hash alone: the text itself lives in the registry's text
+   * cache, which the platform storage may or may not be able to hold (web
+   * localStorage refuses megabytes; Electron's file store does not).
+   * Reopening resolves the hash there; a text that is gone gets a translated
+   * sentence instead of the browser's raw quota error.
+   */
+  | { type: 'remembered'; hash: string; size: number }
 
 export interface RecentEntry {
   source: DominoSource
   name: string
   at: number
+  /** A short single-line preview, stored for sources kept by hash only. */
+  preview?: string
+}
+
+/** Chars of preview a pointer-only entry keeps so the list still says something. */
+const RECENT_PREVIEW_CHARS = 200
+
+/**
+ * What a source becomes in the recents list: a text upload the list cannot
+ * afford to carry whole collapses to a hash pointer (plus the preview the
+ * list shows), everything else is kept as it is. The pointer's key is the
+ * one the inline form would have had, so re-uploading the same file still
+ * lands on a single entry.
+ */
+export function compactSource(source: DominoSource): { source: DominoSource; preview?: string } {
+  if (source.type !== 'text' || inlineRecent(source)) return { source }
+  return {
+    source: { type: 'remembered', hash: hashContext(source.text), size: source.text.length },
+    // The list shows one line: collapse whitespace so the stored preview is
+    // what renders, whatever the file's first lines look like.
+    preview: source.text.slice(0, RECENT_PREVIEW_CHARS).replace(/\s+/g, ' ').trim()
+  }
 }
 
 const KEYS = {
@@ -126,9 +158,10 @@ export async function pushRecent(
   entry: Omit<RecentEntry, 'at'>
 ): Promise<RecentEntry[]> {
   const list = await loadRecents(storage)
-  const key = sourceKey(entry.source)
+  const compacted = compactSource(entry.source)
+  const key = sourceKey(compacted.source)
   const filtered = list.filter((e) => sourceKey(e.source) !== key)
-  const next = [{ ...entry, at: Date.now() }, ...filtered].slice(0, 8)
+  const next = [{ ...entry, ...compacted, at: Date.now() }, ...filtered].slice(0, 8)
   await storage.set(KEYS.recents, JSON.stringify(next))
   return next
 }

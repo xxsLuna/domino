@@ -82,7 +82,9 @@ export function App(): React.JSX.Element {
     async (source: DominoSource): Promise<void> => {
       try {
         const result = await loadAndParse(source)
-        await pushRecent(storage, { source, name: result.name })
+        // The recents list is a convenience; the opened app is the point: a
+        // storage hiccup must not swallow a file that just opened.
+        await pushRecent(storage, { source, name: result.name }).catch(() => undefined)
         show(result)
       } catch (err) {
         // A consent Cancel is an answer, not a failure: stay exactly where
