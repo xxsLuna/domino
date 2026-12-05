@@ -68,16 +68,37 @@
  * padded box (its max-height resolves against the container's content box)
  * and scrolls inside — a modal can no longer fill the screen edge to edge.
  * Web and desktop: the insets are 0 and the margins are exactly what they
- * were, so those builds keep their current look to the pixel. */
-.modal__container {
-  padding: calc(1rem + var(--sat)) calc(1rem + var(--sar)) calc(1rem + var(--sab))
+ * were, so those builds keep their current look to the pixel.
+ *
+ * LOW VIEWPORTS: the vertical gutter is clamped to 15% of the LIVE viewport
+ * (`--visual-viewport-height`, which dvh shrinks with the soft keyboard), and
+ * never below the insets themselves. In landscape with the keyboard up the
+ * padded box used to collapse to zero and an inside-scrolling dialog rendered
+ * 0×0 — an invisible modal whose backdrop still ate every tap (measured on a
+ * 360dp-tall device). The clamp keeps a real box; the dialog floor below keeps
+ * it tappable even when insets alone eat the screen. No clamp binds on normal
+ * viewports, so those keep their exact look. */
+.modal__container,
+.alert-dialog__container {
+  padding: max(var(--sat), min(calc(1rem + var(--sat)), calc(var(--visual-viewport-height) * 0.15)))
+    calc(1rem + var(--sar))
+    max(var(--sab), min(calc(1rem + var(--sab)), calc(var(--visual-viewport-height) * 0.15)))
     calc(1rem + var(--sal));
 }
 @media (min-width: 640px) {
   /* the library's wide gutter (sm:p-10), plus any insets (never zero on a
      notched desktop display, 0px in practice on a normal one) */
-  .modal__container {
-    padding: calc(2.5rem + var(--sat)) calc(2.5rem + var(--sar)) calc(2.5rem + var(--sab))
+  .modal__container,
+  .alert-dialog__container {
+    padding: max(
+        var(--sat),
+        min(calc(2.5rem + var(--sat)), calc(var(--visual-viewport-height) * 0.15))
+      )
+      calc(2.5rem + var(--sar))
+      max(
+        var(--sab),
+        min(calc(2.5rem + var(--sab)), calc(var(--visual-viewport-height) * 0.15))
+      )
       calc(2.5rem + var(--sal));
   }
 }
@@ -85,6 +106,37 @@
    so this outranks the wide-screen rule above, which a media query cannot. */
 .modal__container.modal__container--full {
   padding: var(--sat) var(--sar) var(--sab) var(--sal);
+}
+/* A dialog never collapses: even if insets alone crowd the box to nothing,
+   it keeps a tappable card and scrolls its own body (the backdrop above keeps
+   the page behind inert, and dismissal restores input as usual). */
+.modal__dialog--scroll-inside,
+.alert-dialog__dialog {
+  min-height: min(140px, calc(var(--visual-viewport-height) - var(--sat) - var(--sab)));
+}
+/* Low viewports (landscape phones, keyboard up): trade the dialog's own
+   padding for body height, so the scroll region is a real strip the finger
+   can grab — with a 24px frame and fixed header/footer, a 214px card left an
+   18px body, too short to touch-scroll at all. The fade at the bottom edge
+   says there is more below, and the thin scrollbar rides along. */
+@media (max-height: 480px) {
+  .modal__dialog,
+  .alert-dialog__dialog {
+    padding: 12px;
+  }
+  .modal__dialog .modal__header,
+  .alert-dialog__dialog .alert-dialog__header {
+    padding: 0 0 6px;
+  }
+  .modal__dialog .modal__footer,
+  .alert-dialog__dialog .alert-dialog__footer {
+    padding: 8px 0 0;
+  }
+  .modal__body {
+    mask-image: linear-gradient(to bottom, black calc(100% - 24px), transparent);
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in oklab, var(--muted) 55%, transparent) transparent;
+  }
 }
 
 /* Edge to edge: the app paints behind the status bar; content starts below it. */
@@ -232,10 +284,11 @@
   scrollbar-gutter: stable;
 }
 
-/* Phones: no bar — the runtime menu lives behind a slim handle docked to the
-   edge: vertical dots over a faint translucent gradient that fades into the
-   wall (dotted on press). The handle IS the menu trigger, and it drags along
-   either wall — position persists. */
+/* Phones: a slim edge handle keeps the FULL runtime menu (editing, rebuild,
+   wall flip, dev tools) docked to the wall: vertical dots over a faint
+   translucent gradient that fades into the wall (dotted on press). The handle
+   IS the menu trigger, and it drags along either wall — position persists.
+   The condensed bar's overflow (⋯) carries the everyday trio beside it. */
 .runtime .runtime-handle {
   position: fixed;
   right: 0;
@@ -299,8 +352,17 @@
   );
 }
 @media (max-width: 639px) {
+  /* Phones keep the bar, condensed: the action buttons hide themselves
+     (.hide-phone) and the overflow (⋯) button (phone-only) carries the
+     three the narrow bar cannot fit — history, export, structure view.
+     The title keeps the app initial and the page name only. */
   .app-bar {
-    display: none;
+    gap: 2px;
+    padding-inline: 4px;
+  }
+  .app-bar-title {
+    gap: 6px;
+    margin-left: 2px;
   }
 }
 
@@ -519,45 +581,38 @@
 }
 
 /* Auth and onboarding screens (no navigation) sit vertically centered like a
-   native sign-in. min-height — never height — so taller content keeps its
-   natural flow and scrolls instead of clipping; padding is symmetric so the
-   optical center matches the screen center (the FAB clearance above would
-   otherwise bias the block upward). Placed after the FAB-clearance rules and
-   tied on specificity: source order wins the tie. */
+   native sign-in. The body is a column: banners take their row, the card grid
+   grows into what remains and centers inside it. Flow does the work (an old
+   absolute pin floated banners OVER the centered card — the error title
+   painted across the page title — and a min-height box with align-content:
+   center overflowed BOTH ways on low screens, stranding the card's top beyond
+   the scroll origin): a banner appearing pushes the card and it re-centers
+   below, and content taller than the screen flows from the top and scrolls
+   normally. Padding is symmetric so the optical center matches the screen
+   center (the FAB clearance above would otherwise bias the block upward).
+   Placed after the FAB-clearance rules and tied on specificity: source order
+   wins the tie. */
+.runtime-body[data-centered] {
+  display: flex;
+  flex-direction: column;
+}
 .runtime-body[data-centered] .card-grid[data-bp] {
-  min-height: 100%;
+  flex: 1 0 auto;
   align-content: center;
   padding-block: 24px;
 }
 
-/* On those centered screens alerts must not join the flow: appearing in-flow
-   re-runs the centering and shoves the whole card down. Both alert kinds are
-   pinned to the top of the page instead — the runtime's own error banner, and
-   the agent's Alert cell (absolute grid children leave the track layout
-   untouched, so the centered block never moves). The runtime banners live in
-   ONE floated column: several may show at once, and siblings stacked in flow
-   never paint over each other's buttons. */
+/* Alerts join that flow: the runtime's error banner appears ABOVE the centered
+   card (never over it), and the agent's Alert cell is an ordinary grid cell
+   for the same reason. The runtime banners live in ONE column: several may
+   show at once, and siblings stacked in flow never paint over each other's
+   buttons. */
 .runtime-banners {
   display: flex;
   flex-direction: column;
 }
 .runtime-body[data-centered] > .runtime-banners {
-  position: absolute;
-  top: 0;
-  right: 0;
-  left: 0;
-  z-index: 5;
-}
-.runtime-body[data-centered] .grid-cell[data-node='Alert'] {
-  position: absolute;
-  top: 12px;
-  right: 16px;
-  left: 16px;
-  z-index: 4;
-}
-/* When both show, drop the agent alert below the runtime banners. */
-.runtime-body[data-centered]:has(.runtime-banners > .runtime-banner) .grid-cell[data-node='Alert'] {
-  top: 72px;
+  flex: none;
 }
 
 /* Floating action button (a page's primary action on phones). */

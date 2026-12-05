@@ -1,0 +1,20 @@
+# 미드세션 에러 배너 겹침 덤프 — ExampleCRM 로그인(central page)에서 Sign in 실패 직후
+# rect = [top, bottom, left, right] (CSS px), overlapY = 에러 배너와 페이지 제목 수직 교집합
+# 측정은 PR에 넣지 않은 일회성 프로브 스크립트로 수행
+
+## 0.5.4 (수정 전, before/error-*.png) — 배너가 absolute로 콘텐츠 위에 뜸
+세로 390x844:
+  배너열     {"position":"absolute","top":0,"rect":[96,568]}   # 본문(scrollable:false)과 흐름 무관 — 카드 전체를 덮을 수 있음
+  배너(언어오퍼) [112,308] ∩ 페이지제목 "Sign in to ExampleCRM" [273,301] = 28px 겹침,
+  에러배너   [324,568] 는 폼 입력들 위에 뜸 (코디เน이터 실측: 에러 제목과 페이지 제목 87px 겹침)
+가로 800x360:
+  에러배너   [90,238], 페이지제목 [-6,22] → 제목이 스크롤 시점 위로 잘려 도달 불가(align-content:center 오버플로)
+
+## 0.5.5 PR A (수정 후, error-*.png) — 배너가 흐름에 참여, 페이지는 재중앙정렬
+세로 390x844:
+  배너열     {"position":"static","rect":[96,568]}
+  에러배너   [324,568], 페이지제목 [612,640] → overlapY=0, 제목 화면 내, 본문 스크롤 가능
+가로 800x360:
+  에러배너   [124,272], 페이지제목 [316,344] → overlapY=0, 제목 화면 내(titleInViewport=true), 스크롤 가능
+
+에이전트 Alert 셀(loginFailedSpec)도 같은 기준으로 흐름 참여: position=static, 폼 제목과 교집합 0 (login-centering.spec.ts가 고정).

@@ -1,0 +1,15 @@
+# 가로(저높이 뷰포트) 모달 박스 덤프 — 844x390 + inset(top/bottom 48px, left/right 24px)
+# 측정은 PR에 넣지 않은 일회성 프로브 스크립트로 수행 (Chromium, Android SM-G981N UA, hasTouch)
+# dialog=설정 다이얼로그(.modal__dialog), body=내부 스크롤(.modal__body), h=높이, sh=contentScrollHeight, st=scrollTop
+
+## 0.5.4 (수정 전, before/landscape-settings-054.png)
+dialog {"w":448,"h":214,"y":88}
+body   {"w":406,"h":18,"y":196,"sh":973,"st":0}   # 955px 콘텐츠를 18px 스트립에 — 헤더/푸터에 파묻혀 스크롤 단서도 없음
+# 실측(SM-G981N 가로, coordinator 2종): 키보드로 dvh가 더 쪼그라들면 다이얼로그 0x0 +
+# 18px 스트립은 adb swipe가 스크롤되지 않아(API 키 필드 도달 불가) 백드롭만 입력을 흡수.
+
+## 0.5.5 PR A (수정 후, landscape-settings-before.png / landscape-settings-after.png)
+dialog {"w":448,"h":273,"y":59}                    # 0x0 아님, 뷰포트 안에 실카드
+body   {"w":430,"h":87,"y":161,"sh":973,"st":0}    # 지문이 잡을 87px 스트립
+swipe  {"st":0 -> 361, touchmove: 7 moves / 0 prevented, scrolled:true}
+after  api-key-field {"visible":true,"y":303}      # 'API 키 (BYOK)'가 화면 안에 노출
