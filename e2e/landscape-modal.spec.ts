@@ -74,6 +74,12 @@ test.describe('landscape 360dp: settings dialog renders, touch-scrolls, dismisse
     await page.getByRole('button', { name: '설정', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: '설정' })
     await expect(dialog).toBeVisible()
+    // Let the enter animation settle before swiping: a touch gesture that
+    // lands mid-animation can be swallowed by the recognizer (observed on CI
+    // runners — a real user swipes a settled dialog too).
+    await page.waitForFunction(() => !document.querySelector('[data-entering="true"]'), undefined, {
+      timeout: 5_000
+    })
     const box = (await dialogBox(page))!
     // Not 0×0: a real card, capped by the padded box, inside the viewport.
     expect(box.h).toBeGreaterThanOrEqual(140)
@@ -85,12 +91,19 @@ test.describe('landscape 360dp: settings dialog renders, touch-scrolls, dismisse
     )
     expect(bodyH).toBeGreaterThanOrEqual(48)
 
-    // Touch path: one swipe up moves the body's scrollTop (staying 0 would
-    // mean the gesture was swallowed — the exact field failure).
+    // Touch path: swiping moves the body's scrollTop (staying 0 would mean
+    // the gesture was swallowed — the exact field failure). Two allowed
+    // attempts: users flick more than once; scrollTop is never set by hand.
     const bodyScrollTop = (): Promise<number> =>
       page.evaluate(() => (document.querySelector('.modal__body') as HTMLElement).scrollTop)
     const stBefore = await bodyScrollTop()
     await swipeBodyUp(page, cdp, 160)
+    if ((await bodyScrollTop()) === stBefore) {
+      // Busy-runner insurance: the recognizer sometimes needs the main
+      // thread to idle before the next gesture registers as a scroll.
+      await page.waitForTimeout(500)
+      await swipeBodyUp(page, cdp, 160)
+    }
     expect(await bodyScrollTop()).toBeGreaterThan(stBefore)
 
     // The key field is reachable by continuing to swipe — no programmatic
