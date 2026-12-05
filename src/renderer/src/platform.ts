@@ -171,7 +171,12 @@ export function installPlatformFetch(): void {
  */
 function installNativeStream(): void {
   if (Capacitor.getPlatform() !== 'android') return
-  if (!Capacitor.isPluginAvailable('DominoStream')) return
+  if (!Capacitor.isPluginAvailable('DominoStream')) {
+    // Instrumentation the owner contract asks for: a device run can see, on
+    // the one log path the app has, that streams ride the buffered fallback.
+    console.info('[domino-stream] fallback=plugin-missing (today\'s buffered fetch path)')
+    return
+  }
   void import('./nativeStream')
     .then(({ createNativeStreamTransport }) => {
       setStreamTransport(
@@ -179,7 +184,7 @@ function installNativeStream(): void {
       )
     })
     .catch(() => {
-      /* no streaming plugin in this shell: the fetch path already covers it */
+      console.info('[domino-stream] fallback=adapter-unavailable (today\'s buffered fetch path)')
     })
 }
 

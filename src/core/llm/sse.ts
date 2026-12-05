@@ -99,16 +99,31 @@ export async function openStream(
   try {
     // Where a native streaming transport is installed (Android: CapacitorHttp's
     // patched fetch buffers the whole body, so SSE would never stream), the
-    // stream opens over the shell's own connection instead of fetch. It
-    // watches ctl.signal, so caller cancellation and both timeouts reach the
-    // socket exactly as they would through fetch's signal.
+    // stream opens over the shell's own connection instead of fetch. The head
+    // carries the status; a failed status arrives as a non-2xx head plus a
+    // body that errors with the provider's own detail. The transport watches
+    // ctl.signal, so caller cancellation and both timeouts reach the socket
+    // exactly as they would through fetch's signal.
     const stream = httpStream(
       url,
-      { method: 'POST', headers: init.headers, body: init.body, idleMs },
+      { method: 'POST', headers: init.headers, body: init.body, idleMs, timeoutMs },
       ctl.signal
     )
     if (stream) {
       const head = await raceAbort(stream.head, ctl.signal)
+      if (head.status < 200 || head.status >= 300) {
+        let detail: string
+        try {
+          detail = await readTextCapped(new Response(stream.body), 8_192)
+        } catch (err) {
+          detail = err instanceof Error ? err.message : String(err)
+        }
+        guard.release()
+        throw new LLMRequestError(
+          `LLM request failed: ${errorText(head.status, head.statusText, detail)}`,
+          { status: head.status, retryAfterMs: parseRetryAfter(new Headers(head.headers)) }
+        )
+      }
       res = new Response(NULL_BODY_STATUS.has(head.status) ? null : stream.body, {
         status: head.status,
         statusText: head.statusText,
@@ -127,6 +142,7 @@ export async function openStream(
     }
   } catch (err) {
     guard.release()
+    if (err instanceof LLMRequestError) throw err // a failed status, already shaped
     if (ctl.signal.aborted) throw abortReason(ctl.signal)
     const msg = err instanceof Error ? err.message : String(err)
     throw new LLMRequestError(`LLM request failed: network error — ${msg}`, { retryable: true })
@@ -246,17 +262,28 @@ export async function* sseData(res: Response, opts: SseOptions = {}): AsyncGener
 
 /** Read an error body with a size cap — it ends up in a user-facing message. */
 export async function readError(res: Response): Promise<string> {
-  let detail = ''
+  let raw = ''
   try {
-    detail = await readTextCapped(res, 8_192)
+    raw = await readTextCapped(res, 8_192)
   } catch {
     /* ignore */
   }
+  return errorText(res.status, res.statusText, raw)
+}
+
+/**
+ * A provider failure as the user reads it: the status line plus the error
+ * message the body carries (JSON `error.message` or the raw text), capped.
+ * Shared by the fetch path (body read here) and the native stream path (the
+ * body arrives pre-rejected, carrying this same detail).
+ */
+export function errorText(status: number, statusText: string, raw: string): string {
+  let detail = raw
   try {
     const parsed = JSON.parse(detail) as { error?: { message?: string } }
-    detail = parsed.error?.message ?? detail
+    detail = parsed.error?.message ?? raw
   } catch {
     /* keep raw */
   }
-  return `${res.status} ${res.statusText}${detail ? ` — ${detail.slice(0, 500)}` : ''}`
+  return `${status} ${statusText}${detail ? ` — ${detail.slice(0, 500)}` : ''}`
 }

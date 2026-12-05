@@ -164,13 +164,28 @@ describe('openStream over a native stream transport', () => {
       method: 'POST',
       headers: { authorization: 'Bearer k' },
       body: '{}',
-      idleMs: 5_000
+      idleMs: 5_000,
+      timeoutMs: 300_000
     })
   })
 
-  it('fails fast on a non-2xx head, carrying the provider detail', async () => {
+  it('fails fast on a non-2xx head, carrying the provider detail and retry hint', async () => {
+    // The native contract: the head settles with the failed status and the
+    // body errors with the provider's own (capped) detail — no chunks.
+    const errored = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.error(new TypeError('{"error":{"message":"no quota"}}'))
+      }
+    })
     setStreamTransport(
-      installed(Promise.resolve({ status: 429, statusText: 'Too Many Requests', headers: {} }), streamOf(['{"error":"no quota"}']))
+      installed(
+        Promise.resolve({
+          status: 429,
+          statusText: 'Too Many Requests',
+          headers: { 'retry-after': '2' }
+        }),
+        errored
+      )
     )
     setHttpFetch(() => Promise.reject(new Error('fetch must not be used')))
     const err = (await openStream('https://llm.test/x', INIT).catch(
@@ -178,7 +193,8 @@ describe('openStream over a native stream transport', () => {
     )) as LLMRequestError
     expect(err).toBeInstanceOf(LLMRequestError)
     expect(err.status).toBe(429)
-    expect(err.message).toContain('no quota')
+    expect(err.retryAfterMs).toBe(2_000)
+    expect(err.message).toMatch(/^LLM request failed: 429 Too Many Requests — no quota$/)
   })
 
   it('maps a transport failure to a retryable network error', async () => {

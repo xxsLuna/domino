@@ -104,6 +104,8 @@ export interface StreamRequest {
   body?: string
   /** Silence ceiling the transport should enforce on the socket itself. */
   idleMs?: number
+  /** Hard window for the whole stream; the transport keeps its own backstop. */
+  timeoutMs?: number
 }
 
 /**
