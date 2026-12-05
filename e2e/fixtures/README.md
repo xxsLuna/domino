@@ -1,12 +1,17 @@
 # E2E fixtures
 
-TODO(capture-fixture): the render_ui stream replay fixture is not here yet.
-The real bytes are not captured yet — the next device session tees the real
-provider stream through the local proxy and writes it here as `sse.sse`
-(next to `local-app.domino`); a replay spec will then read those bytes
-verbatim and feed them to the agent loop, so CI exercises the provider's
-actual chunk sizes and key order, not a hand-built shape.
-
-Until that file exists, `POST /mock-sparse` in `samples/mock-server.mjs`
-emulates the OBSERVED shape (large bursts, model key order, padded state) —
-emulation, not evidence. Do not read the mock as proof of the real stream.
+- **`stream-2026-12-05.sse` — the real captured provider stream.** Byte-for-byte
+  tee of one complete, healthy `render_ui` turn from mimo-v2.6-flash
+  (OpenAI-compatible chat completions) through the on-device proxy on
+  2026-12-05: 6192 body bytes, 15 `data:` events plus a `: PROCESSING`
+  keep-alive, first delta to `[DONE]`. Audited secret-free (no `sk-`, no
+  header text; the only long strings are the provider's request/call ids).
+  `src/core/agent/captureReplay.test.ts` replays these bytes verbatim
+  through the real reader and agent engine in CI — the provider's actual
+  chunk sizes, flush positions and key order, not a hand-built shape.
+- `local-app.domino` — a small app file for the open-consent spec (a local
+  file picked through the file input must open with no confirmation).
+- `POST /mock-sparse` in `samples/mock-server.mjs` keeps its role as the
+  interactive EMULATION (burst count, gap and padding are knobs for the
+  browser scenarios). It is not evidence of the real stream — the captured
+  file in this folder is.

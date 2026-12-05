@@ -875,11 +875,12 @@ function nodeKeyOrder(_key, value) {
  * model-shaped, table-inflated spec (tens of KB) in `chunks` bursts `gapMs`
  * apart, and the E2E asserts the page assembles WHILE it arrives.
  *
- * TODO(fixture): this shape is an EMULATION of the observed stream, not
- * evidence — the real bytes are not captured yet. The next device session
- * tees the provider stream; the captured SSE replaces this emulation and is
- * replayed as-is by the test this fixture will live beside
- * (e2e/fixtures/sse.sse + a replay spec).
+ * NOTE: this shape is an EMULATION of the observed stream, not evidence —
+ * burst sizes and key order are knobs for the browser scenarios here. The
+ * real bytes are captured: e2e/fixtures/stream-2026-12-05.sse, replayed
+ * verbatim through the real reader and engine by
+ * src/core/agent/captureReplay.test.ts. Read the mock as interaction;
+ * read that fixture as proof.
  */
 function modelNode(n) {
   if (!n || typeof n !== 'object') return n
