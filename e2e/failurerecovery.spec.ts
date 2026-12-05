@@ -9,6 +9,9 @@
  *           deadline (~12 s idle), not the user turn's 90 s window.
  *   FAIL-4  superseding an adoption releases the build instead of aborting it
  *           (lane separation): the counters see failures, never cancellations.
+ *   FAIL-5  the turn a CONFIRMED REBUILD starts is user-started too: it gets
+ *           the same one automatic retry (the Galaxy S23 stall case) before
+ *           the exhausted banner.
  */
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
 import { login, mockPost, openExample, seedMockLlm, stats, waitForQuietStats } from './helpers'
@@ -141,6 +144,45 @@ test.describe('failure recovery', () => {
       .poll(async () => (await metrics(page)).pressAnsweredLive, { timeout: 20_000 })
       .toBe(1)
     await expect(alert(page)).toHaveCount(0)
+  })
+
+  test('the turn a confirmed rebuild starts retries once on its own', async ({
+    page,
+    request
+  }) => {
+    // FAIL-5, the Galaxy S23 case: the user confirmed a rebuild and the
+    // provider stalled mid-stream (60 s payload window, proxy kept the
+    // socket warm). That turn is USER-STARTED — it must spend the same one
+    // automatic retry as a press, not fall straight to the exhausted banner
+    // with only the manual button. A 400 stands in for the stall: the
+    // policy reads the FAILED outcome, never the error class.
+    await seedMockLlm(page)
+    await openExample(page)
+    await login(page)
+    await settledOn(page, 'Dashboard')
+    await waitForQuietStats(request)
+    await resetMetrics(page)
+
+    await mockPost(request, 'mock-fail', { status: 400, calls: 20, scope: 'live' })
+    const before = (await stats(request)).llm
+    await page.getByRole('button', { name: '처음부터 다시 만들기' }).click()
+    const dialog = page.getByRole('alertdialog')
+    await dialog.getByRole('button', { name: '다시 만들기' }).click()
+
+    // The first attempt's 400 stays invisible (the retry is about to answer);
+    // the banner paints after exactly attempt + one automatic retry, with
+    // the spent-budget note and the manual control.
+    await expect(alert(page)).toContainText('화면을 만들지 못했습니다', { timeout: 25_000 })
+    await expect(alert(page)).toContainText('자동 재시도도 실패했습니다')
+    expect((await stats(request)).llm - before).toBe(2)
+    const snapshot = await metrics(page)
+    expect(snapshot.pressRetries).toBe(1)
+
+    // The provider recovers: the banner's Retry re-runs the very same
+    // rebuild turn and the app comes back.
+    await mockPost(request, 'mock-reset')
+    await alert(page).getByRole('button', { name: '다시 시도' }).click()
+    await settledOn(page, 'Dashboard')
   })
 
   test('background build failures never surface to the user', async ({ page, request }) => {

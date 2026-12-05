@@ -2135,20 +2135,36 @@ export function Runtime({
   )
 
   /**
-   * A pressed button always gets its answer: run the press's turn, and when
-   * that turn fails (the engine's own transient retry is spent by then),
-   * re-run the very same press ONCE after a short backoff. The first
-   * attempt's failure stays invisible — the retry makes it a hiccup, not a
-   * banner; only a spent budget paints one, carrying the full story plus a
-   * Retry control that re-presses. The budget never exceeds engine retry +
-   * this one retry.
-   * Without a key nothing can answer a press, so no retry and no hiding — the
-   * banner already points at Settings. A press the user navigated away from
-   * is never resurrected (the lane guard), and one the user cancelled never
-   * reaches the retry path at all: a stop is an answer of its own.
+   * A user-started turn always gets its answer: run the turn, and when that
+   * turn fails (the engine's own transient retry is spent by then), re-run
+   * the very same request ONCE after a short backoff. The first attempt's
+   * failure stays invisible — the retry makes it a hiccup, not a banner;
+   * only a spent budget paints one, carrying the full story plus a Retry
+   * control that re-runs it. The budget never exceeds engine retry + this
+   * one retry. A STALL is a failure like any other here: the policy reads
+   * the turn's outcome, not its error class, so an answer-window stall (the
+   * LLMAnswerStallError behind the "stopped answering" banner), a byte stall
+   * or a timeout all get the same automatic second attempt.
+   *
+   * Every user-started, user-visible turn runs through this: button presses
+   * (`press` — the only kind that counts as a live press answer), the first
+   * screen after boot or after a confirmed rebuild, a page refresh, an auth
+   * transition, a script landing, feed subscribe/unsubscribe, and queued
+   * edits. Background pregen builds never reach it: their failures stay
+   * invisible (see streamScratch). Without a key nothing can answer, so no
+   * retry and no hiding — the banner already points at Settings. A turn the
+   * user navigated away from is never resurrected (the lane guard), and one
+   * the user cancelled never reaches the retry path at all: a stop is an
+   * answer of its own.
    */
-  const runPress = useCallback(
-    async (prompt: string, cacheKey: string | null, opts?: TurnOptions): Promise<TurnOutcome> => {
+  const runUserTurn = useCallback(
+    async (
+      prompt: string,
+      cacheKey: string | null,
+      opts?: TurnOptions,
+      /** True for a press: only presses are counted as live-answered. */
+      press = false
+    ): Promise<TurnOutcome> => {
       let seqAtFailure = -1
       const canRetry = !needsApiKey(config)
       const outcome = await runPressWithRetry({
@@ -2174,10 +2190,17 @@ export function Runtime({
         laneTaken: () => turnSeq.current !== seqAtFailure,
         allowRetry: canRetry
       })
-      if (outcome === 'applied') turnMetrics.record('pressAnsweredLive')
+      if (press && outcome === 'applied') turnMetrics.record('pressAnsweredLive')
       return outcome
     },
     [config, runTurn]
+  )
+
+  /** A pressed button's turn: the user-turn retry with the press counters. */
+  const runPress = useCallback(
+    (prompt: string, cacheKey: string | null, opts?: TurnOptions): Promise<TurnOutcome> =>
+      runUserTurn(prompt, cacheKey, opts, true),
+    [runUserTurn]
   )
 
   /**
@@ -2955,11 +2978,14 @@ export function Runtime({
       await settleWithin(startBootCall(), TURN_DATA_WAIT_MS)
       // Cancelled, or the call met an expired session (already signed out).
       if (cancelled || loggedInRef.current !== bootLoggedIn) return
-      // A real first generation: runTurn waits (briefly) for the sources
-      // that have no snapshot yet, so the first design binds real values.
+      // A real first generation: the user opened the app, so this turn rides
+      // the same retry policy as a press (runUserTurn) — a stalled provider
+      // gets its one automatic second attempt before the banner. The turn
+      // waits (briefly) for the sources that have no snapshot yet, so the
+      // first design binds real values.
       // "Logged in: no" on an app without sign-in nudges models into a login page.
       const auth = domino.auth.required ? ` Logged in: ${loggedInRef.current ? 'yes' : 'no'}.` : ''
-      await runTurn(
+      await runUserTurn(
         `INITIAL SCREEN.${auth} Show the "${target}" page following the screen patterns.`,
         cacheKey
       )
@@ -3279,7 +3305,7 @@ export function Runtime({
       await settleWithin(call, TURN_DATA_WAIT_MS)
       // The call met an expired token: that sign-out owns the screen now.
       if (loggedInRef.current !== loggedIn) return
-      await runTurn(prompt, key)
+      await runUserTurn(prompt, key)
     },
     [
       applyScreenState,
@@ -3291,7 +3317,7 @@ export function Runtime({
       isNavPage,
       refreshAllSources,
       runScriptCall,
-      runTurn,
+      runUserTurn,
       schedulePreGen,
       schemaHashes,
       session,
@@ -3366,7 +3392,7 @@ export function Runtime({
           })
           loginBusyRef.current = false
           setStreaming(false)
-          await runTurn(
+          await runUserTurn(
             `Login attempt FAILED (${msg}). Re-render the login page with an Alert explaining the failure (variant "danger"), preserving entered values where sensible.`,
             null
           )
@@ -3384,7 +3410,7 @@ export function Runtime({
         })
       }
     },
-    [domino, enterAuthState, runTurn, storage]
+    [domino, enterAuthState, runUserTurn, storage]
   )
 
   /**
@@ -3503,9 +3529,9 @@ export function Runtime({
         // The call met an expired token: that sign-out owns the screen now.
         if (loggedInRef.current !== auth) return
       }
-      await runTurn(prompt, key)
+      await runUserTurn(prompt, key)
     },
-    [finalizeSpec, interruptTurn, runTurn, schemaHashes, session]
+    [finalizeSpec, interruptTurn, runUserTurn, schemaHashes, session]
   )
 
   /**
@@ -4211,7 +4237,7 @@ export function Runtime({
                 : ` — "${result.entry.title}", ${items.length} items`
             }`
           })
-          await runTurn(
+          await runUserTurn(
             `The user subscribed to a new feed: ${url} — ${
               result.error
                 ? `the first fetch failed: ${result.error}.`
@@ -4234,7 +4260,7 @@ export function Runtime({
             role: 'user',
             content: `ACTION click from ${e.nodeName}/${e.nodeId} → UNSUBSCRIBED ${url}`
           })
-          void runTurn(
+          void runUserTurn(
             `The user unsubscribed from ${url}. Update the current screen to remove it.`,
             `feed-unsub::${hashContext(url)}`
           )
@@ -4371,7 +4397,7 @@ export function Runtime({
       restoreAt,
       routeByScript,
       runBoundAction,
-      runTurn,
+      runUserTurn,
       session,
       sheetBehindIndex,
       signOut,
@@ -4423,10 +4449,12 @@ export function Runtime({
         return 'applied'
       }
       // History keeps only stubs of older screens: the page being edited
-      // travels inline, as it stands right now.
-      return await runTurn(editTurnPrompt(item.pageId, knownRef.current), cacheKey)
+      // travels inline, as it stands right now. A failed edit gets the same
+      // one automatic retry as any other user-started turn; the queue sees
+      // only the retry pass's final outcome.
+      return await runUserTurn(editTurnPrompt(item.pageId, knownRef.current), cacheKey)
     },
-    [armEditFade, landEdit, runTurn, schemaHashes, session]
+    [armEditFade, landEdit, runUserTurn, schemaHashes, session]
   )
 
   /**
@@ -4552,13 +4580,16 @@ export function Runtime({
     void saveApiSnaps(storage, domino.id, {})
     // schemaBookRef stays: API response shapes are unrelated to page tangles
     // and re-learning them would only cost extra calls.
-    // Boot's opening move, unchanged: one turn draws the first page.
+    // Boot's opening move, unchanged: one turn draws the first page — and a
+    // user-started turn: the confirmed rebuild gets the same one automatic
+    // retry as a press, so a provider that stalls behind the dialog's back
+    // never lands the user on the exhausted banner without trying again.
     const target = scriptLandingPage(domino, {
       loggedIn: loggedInRef.current,
       vars: sessionVarsRef.current
     })
     const auth = domino.auth.required ? ` Logged in: ${loggedInRef.current ? 'yes' : 'no'}.` : ''
-    void runTurn(
+    void runUserTurn(
       `INITIAL SCREEN.${auth} Show the "${target}" page following the screen patterns.`,
       `init::${target}::auth:${loggedInRef.current}`
     )
@@ -4569,7 +4600,7 @@ export function Runtime({
     clearResultToast,
     domino,
     interruptTurn,
-    runTurn,
+    runUserTurn,
     session,
     storage,
     syncNav
@@ -4671,11 +4702,11 @@ export function Runtime({
     if (!spec) return
     const target = spec.page
     const auth = domino.auth.required ? ` Logged in: ${loggedInRef.current ? 'yes' : 'no'}.` : ''
-    void runTurn(
+    void runUserTurn(
       `INITIAL SCREEN.${auth} Show the "${target}" page following the screen patterns.`,
       `init::${target}::auth:${loggedInRef.current}`
     )
-  }, [domino, runTurn])
+  }, [domino, runUserTurn])
 
   // File diagnostics show once per distinct set: dismissing the banner
   // remembers that set for this domino; an edited file shows its new ones.

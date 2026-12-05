@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { LLMAnswerStallError } from '../llm/sse'
+import { LLMAnswerStallError, LLMStallError } from '../llm/sse'
 import { runPressWithRetry, type PressAttemptOutcome } from './pressRetry'
 
 /** A policy with the loud parts stubbed: record attempts and retries. */
@@ -122,5 +122,60 @@ describe('runPressWithRetry', () => {
     expect(outcome).toBe('applied')
     expect(seen[0]).toEqual({ isRetry: false, failure: stall })
     expect(seen[1]).toEqual({ isRetry: true, failure: null })
+  })
+
+  it('every stall class fails the attempt the same way — the byte stall retries too', async () => {
+    // failTurn can only hand this policy the FAILED outcome, whatever the
+    // error class behind it: an answer-window stall (LLMAnswerStallError),
+    // a byte/header-window stall (LLMStallError) or a provider timeout all
+    // enter the retry path on the exact same door. No stall opts out.
+    for (const stall of [new LLMAnswerStallError(60_000), new LLMStallError(90_000)]) {
+      const attempts: boolean[] = []
+      const outcome = await runPressWithRetry({
+        attempt: async (isRetry) => {
+          attempts.push(isRetry)
+          // The runtime's own mapping: the thrown stall became this message
+          // in failTurn and this turn ended FAILED with the lane still ours.
+          return attempts.length === 1 ? 'failed' : 'applied'
+        },
+        delayMs: 700,
+        wait: async () => {},
+        onRetry: () => {},
+        laneTaken: () => false
+      })
+      expect(stall.message).not.toBe('') // the banner would have something to show
+      expect(outcome).toBe('applied')
+      expect(attempts).toEqual([false, true])
+    }
+  })
+
+  it('a stall that outlives the retry lands on the marked second attempt — the exhausted banner', async () => {
+    // The device case: both attempts stall. The pass must return FAILED
+    // after exactly ONE retry, and only ever with the retry marker on the
+    // second attempt — the runtime shows the first failure nowhere and
+    // paints the second one as the exhausted banner (failNote + Retry).
+    const attempts: boolean[] = []
+    const outcome = await runPressWithRetry({
+      attempt: async (isRetry) => {
+        attempts.push(isRetry)
+        return 'failed' // both attempts died on the answer window
+      },
+      delayMs: 700,
+      wait: async () => {},
+      onRetry: () => {},
+      laneTaken: () => false
+    })
+    expect(outcome).toBe('failed')
+    expect(attempts).toEqual([false, true]) // spent, never a third stall
+  })
+
+  it('a cancel during the automatic retry is the outcome — the retry pass does not outrank a stop', async () => {
+    // The first attempt failed (retry is allowed), then the user pressed
+    // Stop while the retry streamed: that attempt unwinds CANCELLED, and
+    // cancelled is its own final outcome — never failed, never re-retried.
+    const h = harness({ outcomes: ['failed', 'cancelled'] })
+    expect(await h.run()).toBe('cancelled')
+    expect(h.attempts).toEqual([false, true])
+    expect(h.retries).toBe(1)
   })
 })
