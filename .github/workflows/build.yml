@@ -226,7 +226,45 @@ jobs:
             exit 0
           fi
           shopt -s nullglob
-          FILES=(dist-release/*.dmg dist-release/*.zip dist-release/*.exe dist-release/*.AppImage dist-release/*.deb dist-release/*.apk)
+          # Six assets, one per platform. GitHub's default shell is
+          # bash -eo pipefail (no -u), so an empty or short FILES array
+          # expands to almost nothing and gh release create publishes the
+          # release anyway — with zero assets, or two on a half-uploaded
+          # artifact set. A published release missing its files silently
+          # tells every auto-updater "no update", so count first and refuse
+          # the create call unless the complete set is here.
+          FILES=(dist-release/*.dmg dist-release/*.zip dist-release/*.exe \
+                 dist-release/*.AppImage dist-release/*.deb dist-release/*.apk)
+          if [ "${#FILES[@]}" -ne 6 ]; then
+            echo "::error::expected 6 release assets, found ${#FILES[@]}"
+            ls -l dist-release/ || true
+            exit 1
+          fi
+          # The count must also be the right MIX: one file per platform,
+          # matched by its name pattern. Two .dmgs and a spare .apk can
+          # still sum to six; only one real asset per platform is a
+          # complete release.
+          MIX=1
+          for pattern in \
+            'dist-release/*.dmg' \
+            'dist-release/*-mac.zip' \
+            'dist-release/*-win-*.exe' \
+            'dist-release/*.AppImage' \
+            'dist-release/*_amd64.deb' \
+            'dist-release/*-android.apk'
+          do
+            matches=( $pattern )
+            if [ "${#matches[@]}" -ne 1 ]; then
+              echo "expected exactly one asset matching $pattern, found ${#matches[@]}"
+              MIX=0
+            fi
+          done
+          if [ "$MIX" = 0 ]; then
+            echo "::error::release assets are not one per platform (see lines above); refusing to create $TAG"
+            ls -l dist-release/ || true
+            exit 1
+          fi
+          echo "attaching ${#FILES[@]} release assets:"
           ls -l "${FILES[@]}"
           gh release create "$TAG" "${FILES[@]}" \
             --draft \
