@@ -13,6 +13,13 @@ import {
 } from '@heroui/react'
 import { PROVIDER_META, type LLMConfig, type ProviderId } from '@core/llm/types'
 import {
+  keyFormat,
+  testLlmConnection,
+  type KeyFormat,
+  type KeyTestErrorClass,
+  type KeyTestResult
+} from '@core/llm/connectionTest'
+import {
   REASONING_LEVELS,
   anthropicOmitsTemperature,
   isOpenAIReasoningModel,
@@ -94,6 +101,24 @@ function fmtWhen(at: number | null): string {
     hour: '2-digit',
     minute: '2-digit'
   })
+}
+
+/** The stored key's format verdict, rendered as one short status line. */
+const KEY_STATUS: Record<KeyFormat, { icon: string; cls: string; label: MessageKey }> = {
+  registered: { icon: 'check', cls: 'text-success', label: 'set.keyStatusRegistered' },
+  none: { icon: 'key', cls: 'text-muted', label: 'set.keyStatusNone' },
+  invalid: { icon: 'alert', cls: 'text-warning', label: 'set.keyStatusInvalid' }
+}
+
+/** One human sentence per failure kind a connection test can hit. */
+const KEY_TEST_FAIL: Record<KeyTestErrorClass, MessageKey> = {
+  auth: 'set.keyTestAuth',
+  model: 'set.keyTestModel',
+  network: 'set.keyTestNetwork',
+  rate_limit: 'set.keyTestRateLimit',
+  server: 'set.keyTestServer',
+  timeout: 'set.keyTestTimeout',
+  unknown: 'set.keyTestUnknown'
 }
 
 /**
@@ -193,6 +218,10 @@ export function Settings({
   // then lives for this session only), or an older build left a key on disk
   // unencrypted. Null off desktop, where neither case exists.
   const [keyStatus, setKeyStatus] = useState<KeyStorageStatus | null>(null)
+  // Connection test: one minimal request through the real provider path.
+  // Only the verdict is kept — the key itself never renders or logs.
+  const [testing, setTesting] = useState(false)
+  const [testResult, setTestResult] = useState<KeyTestResult | null>(null)
   // Per-domino override: independent draft so saving the global tab never
   // accidentally rewrites the override (and vice versa).
   const [useOverride, setUseOverride] = useState(false)
@@ -295,6 +324,27 @@ export function Settings({
   const edit = (patch: Partial<LLMConfig>): void => {
     setDraft((d) => ({ ...d, ...patch }))
     setSaved(false)
+  }
+
+  // What the STORED key looks like (a format read, no network): the saved
+  // value, not the draft — after a save the parent hands back the new
+  // config and this line follows. The test below runs on the draft, so an
+  // unsaved key can be tried before committing to it.
+  const savedKey = keyFormat(config.apiKey)
+
+  const runKeyTest = async (): Promise<void> => {
+    setTesting(true)
+    setTestResult(null)
+    try {
+      const res = await testLlmConnection(draft)
+      setTestResult(res)
+      // The one log line this feature has: status, provider, error class.
+      console.info(
+        `[key-test] provider=${draft.provider} ${res.ok ? 'ok' : `fail:${res.errorClass}`}`
+      )
+    } finally {
+      setTesting(false)
+    }
   }
 
   // One warning block, shown wherever a key is saved. Desktop only (the
@@ -464,6 +514,43 @@ export function Settings({
               </InputGroup>
             </TextField>
             {keyWarning}
+
+            {/* The key line: what the stored value looks like, and a one-request
+                "does it actually work" check. The key text never renders here —
+                only its status, the model, the latency and when it was checked. */}
+            <div className="-mt-2 flex flex-wrap items-center gap-2">
+              <span
+                className={`flex items-center gap-1 text-xs ${KEY_STATUS[savedKey].cls}`}
+                role="status"
+              >
+                <Icon name={KEY_STATUS[savedKey].icon} size={12} />
+                {t(KEY_STATUS[savedKey].label)}
+              </span>
+              <Button size="sm" variant="secondary" isDisabled={testing} onPress={() => void runKeyTest()}>
+                {testing ? t('set.keyTesting') : t('set.keyTest')}
+              </Button>
+              {testResult ? (
+                <span className="ms-auto text-xs text-muted">
+                  {t('set.keyTestChecked', { when: fmtWhen(testResult.at) })}
+                </span>
+              ) : null}
+            </div>
+            {testResult ? (
+              testResult.ok ? (
+                <p className="-mt-1 flex items-center gap-1 text-xs text-success" role="status">
+                  <Icon name="check" size={12} />
+                  {t('set.keyTestOk', { model: testResult.model, ms: testResult.latencyMs })}
+                </p>
+              ) : (
+                <div className="-mt-1 flex flex-col gap-0.5" role="alert">
+                  <p className="flex items-start gap-1 text-xs text-danger">
+                    <Icon name="alert" size={12} />
+                    <span>{t(KEY_TEST_FAIL[testResult.errorClass])}</span>
+                  </p>
+                  <p className="ps-4 text-[11px] break-all text-muted">{testResult.detail}</p>
+                </div>
+              )
+            ) : null}
 
             <Select value={pref} onChange={(key) => key && setPref(key as LangPref)} fullWidth>
               <Label>{t('set.lang')}</Label>
