@@ -136,12 +136,16 @@ expect_exit gate2.apksigner-missing-exits-2 2 env ANDROID_CERT_SHA256="$STUB_DIG
 # ---------------------------------------------------------------------------
 APK_LOG_SMOKE_LIB=1 . scripts/apk-log-smoke.sh
 
+# Fixture keys are obvious sentinels (sk-testEXAMPLE… / gho_testEXAMPLE…), so
+# secret scanning does not flag them; they keep the sk-/gho_ prefix plus an
+# unbroken alphanumeric run behind it because that is exactly what SECRET_RE
+# in apk-log-smoke.sh matches — an extra hyphen would silently drop hits.
 LEAKY_LOG="$(printf '%s\n' \
   '01-01 00:00:01.000 1234 1235 I OkHttp: --> POST /v1/messages Authorization: Basic dXNlcjpwYXNzd29yZA==' \
-  '01-01 00:00:02.000 1234 1235 I OkHttp: x-api-key: sk-selftestkey0123456789' \
+  '01-01 00:00:02.000 1234 1235 I OkHttp: x-api-key: sk-testEXAMPLEselftestkey01' \
   '01-01 00:00:03.000 1234 1235 I OkHttp: Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.Zm9vYmFyYmF6c2VsZg' \
-  '01-01 00:00:04.000 1234 1235 I gh: upload token=gho_1234567890AbCdEfGhIjKl accepted' \
-  '01-01 00:00:05.000 1234 1235 I app: using sk-selftestproviderkey0123 for the turn' \
+  '01-01 00:00:04.000 1234 1235 I gh: upload token=gho_testEXAMPLEselftest0123 accepted' \
+  '01-01 00:00:05.000 1234 1235 I app: using sk-testEXAMPLEproviderkey0123 for the turn' \
   '01-01 00:00:06.000 1234 1235 I app: jwt segment eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9 seen in cache' \
   '01-01 00:00:07.000 1234 1235 I OkHttp: missing uthorization header on response')"
 CLEAN_LOG="$(printf '%s\n' \
@@ -163,10 +167,10 @@ expect_true smoke.tag-jwt "bare JWT tagged by shape" grep -qF '[shape:jwt]' "$TM
 expect_true smoke.tag-key-prefix "sk-/gho_ key prefixes tagged by shape" grep -qF '[shape:key-prefix]' "$TMP/report.txt"
 expect_true smoke.tag-header-name "header name alone tagged by shape" grep -qF '[shape:header-name]' "$TMP/report.txt"
 expect_false smoke.mask-basic-value "no Authorization Basic value reprinted" grep -qF 'dXNlcjpwYXNzd29yZA==' "$TMP/report.txt"
-expect_false smoke.mask-xapikey-value "no x-api-key value reprinted" grep -qF 'sk-selftestkey0123456789' "$TMP/report.txt"
+expect_false smoke.mask-xapikey-value "no x-api-key value reprinted" grep -qF 'sk-testEXAMPLEselftestkey01' "$TMP/report.txt"
 expect_false smoke.mask-jwt-value "no JWT reprinted" grep -qF 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9' "$TMP/report.txt"
-expect_false smoke.mask-gho-value "no gho_ token reprinted" grep -qF 'gho_1234567890AbCdEfGhIjKl' "$TMP/report.txt"
-expect_false smoke.mask-provider-key "no provider key reprinted" grep -qF 'sk-selftestproviderkey0123' "$TMP/report.txt"
+expect_false smoke.mask-gho-value "no gho_ token reprinted" grep -qF 'gho_testEXAMPLEselftest0123' "$TMP/report.txt"
+expect_false smoke.mask-provider-key "no provider key reprinted" grep -qF 'sk-testEXAMPLEproviderkey0123' "$TMP/report.txt"
 
 # Positive-control semantics, device-free: the debug apk MUST fail the
 # debuggable gate with exactly exit 1 — that pairing is what --control

@@ -226,8 +226,47 @@ jobs:
             exit 0
           fi
           shopt -s nullglob
-          FILES=(dist-release/*.dmg dist-release/*.zip dist-release/*.exe dist-release/*.AppImage dist-release/*.deb dist-release/*.apk)
-          ls -l "${FILES[@]}"
+          # The release must carry every platform's installer. GitHub's
+          # default shell is bash -eo pipefail (no -u), so an empty or
+          # short FILES array expands to almost nothing and gh release
+          # create would publish the release anyway — with zero assets, or
+          # half of them, silently telling every auto-updater "no update".
+          # Match each kind by name pattern and require exactly one match:
+          # a missing kind is an incomplete release, a duplicated kind is
+          # two builds fighting over one slot. FILES is built ONLY from
+          # these six patterns, so nothing else dist-release may hold
+          # (.blockmap, .yml, …) can be counted or published.
+          MISSING=""
+          DUPLICATE=""
+          FILES=()
+          for pattern in \
+            '*.dmg' \
+            '*-mac.zip' \
+            '*-win-*.exe' \
+            '*.AppImage' \
+            '*_amd64.deb' \
+            '*-android.apk'
+          do
+            matches=( dist-release/$pattern )
+            if [ "${#matches[@]}" = 0 ]; then
+              MISSING="$MISSING${MISSING:+, }$pattern"
+            elif [ "${#matches[@]}" != 1 ]; then
+              DUPLICATE="$DUPLICATE${DUPLICATE:+, }$pattern (${#matches[@]} matches)"
+            fi
+            FILES+=("${matches[@]}")
+          done
+          if [ -n "$MISSING" ] || [ -n "$DUPLICATE" ]; then
+            if [ -n "$MISSING" ]; then
+              echo "::error::missing release assets: $MISSING"
+            fi
+            if [ -n "$DUPLICATE" ]; then
+              echo "::error::duplicate release assets: $DUPLICATE"
+            fi
+            ls -l dist-release/ || true
+            exit 1
+          fi
+          echo "release assets (${#FILES[@]}):"
+          printf '%s\n' "${FILES[@]}"
           gh release create "$TAG" "${FILES[@]}" \
             --draft \
             --target "$GITHUB_SHA" \
