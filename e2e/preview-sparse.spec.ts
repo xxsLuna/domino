@@ -125,7 +125,75 @@ test.describe('sparse-chunk streaming preview', () => {
     await waitForQuietStats(request)
   })
 
-  test('the dense mock stream shows the same growing received-size line', async ({ page, request }) => {
+  test('an unparseable stream still shows a growing received-size line', async ({
+    page,
+    request
+  }) => {
+    test.setTimeout(90_000)
+    await openExample(page)
+    // A model that front-loads a big `state` blob (32 KB of padding before
+    // `pages`) hands the runtime tens of KB with NO recoverable page — not
+    // strict, not draft. The only thing that can move is the byte line, and
+    // it must. This is the honest worst case the draft pass cannot rescue.
+    await mockPost(request, 'mock-sparse', { calls: 1, chunks: 11, gapMs: 1200, pad: 32, rows: 60 })
+    await page.getByLabel('Email').fill('user@mail.com')
+    await page.getByLabel('Password').fill('wrongpw1')
+
+    const collecting = page.evaluate(async (selKeys: string[]) => {
+      const rows: { status: string; nodes: number; gauge: boolean }[] = []
+      const t0 = performance.now()
+      await new Promise<void>((resolve) => {
+        let sawGauge = false
+        const id = setInterval(() => {
+          const gaugeEl = document.querySelector('.render-gauge')
+          const gauge = Boolean(gaugeEl) && gaugeEl.getAttribute('data-done') !== 'true'
+          if (gauge) sawGauge = true
+          let status = ''
+          for (const sel of selKeys) {
+            const txt = document.querySelector(sel)?.textContent ?? ''
+            if (txt.trim()) {
+              status = txt.trim()
+              break
+            }
+          }
+          rows.push({
+            status,
+            nodes: document.querySelectorAll('[data-node]:not([data-skeleton] [data-node])')
+              .length,
+            gauge
+          })
+          if ((sawGauge && !gauge) || performance.now() - t0 > 55_000) {
+            clearInterval(id)
+            resolve()
+          }
+        }, 150)
+      })
+      return rows
+    }, STATUS_SELS)
+
+    await page.getByRole('button', { name: 'Sign in' }).click()
+    const rows = await collecting
+    const during = rows.filter((r) => r.gauge)
+    const baseline = during[0].nodes
+    // While NO page had streamed (cells still at the login baseline), the
+    // received-size line was present and grew — bytes drove a visible change.
+    const whileBlank = during.filter((r) => r.status.startsWith('받는 중') && r.nodes <= baseline)
+    expect(whileBlank.length).toBeGreaterThanOrEqual(4)
+    const sizes = new Set(whileBlank.map((r) => r.status))
+    expect(sizes.size).toBeGreaterThanOrEqual(3)
+    // None of them claimed to be a page: no cell count while nothing parsed.
+    expect(whileBlank.every((r) => !r.status.includes('블록'))).toBe(true)
+
+    await expect(page.getByRole('heading', { name: 'Dashboard', exact: true })).toBeVisible({
+      timeout: 60_000
+    })
+    await waitForQuietStats(request)
+  })
+
+  test('the dense mock stream shows the same growing received-size line', async ({
+    page,
+    request
+  }) => {
     test.setTimeout(90_000)
     await openExample(page)
     await page.getByLabel('Email').fill('user@mail.com')

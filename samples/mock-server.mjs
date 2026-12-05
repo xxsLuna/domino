@@ -41,7 +41,7 @@ let changedServes = 0
  */
 let failMode = null // { status, remaining }
 let hangMode = null // { remaining, scope }
-let sparseMode = null // { remaining, chunks, gapMs, rows }
+let sparseMode = null // { remaining, chunks, gapMs, rows, pad }
 
 /** Background-build prompts: a page build or a read-only predicted click. */
 /**
@@ -908,8 +908,15 @@ function sparseArgs(call) {
     }
   }
   const pages = spec.pages.map((p) => ({ layout: (p.layout ?? []).map(modelNode), id: p.id, name: p.name }))
-  const out = { version: spec.version, nav: spec.nav, pages, page: spec.page }
-  if (spec.state) out.state = spec.state // state last: another common reorder
+  // pad KB: a model that front-loads `state`/`meta` writes tens of KB before
+  // `pages` even opens. No prefix then holds a pages array, so neither strict
+  // nor draft validation can recover a screen — only the received-byte count
+  // moves. The padding is the honest worst case for the preview path.
+  const pad = sparseMode.pad > 0 ? ' '.repeat(sparseMode.pad * 1024) : ''
+  const out = pad
+    ? { version: spec.version, nav: spec.nav, page: spec.page, state: { ...spec.state, pad }, pages }
+    : { version: spec.version, nav: spec.nav, pages, page: spec.page }
+  if (!pad && spec.state) out.state = spec.state // state last: another common reorder
   for (const k of Object.keys(spec)) if (!(k in out)) out[k] = spec[k]
   return JSON.stringify(out)
 }
@@ -1271,11 +1278,13 @@ const server = createServer(async (req, res) => {
       const chunks = Number(body.chunks ?? 11)
       const gapMs = Number(body.gapMs ?? 2500)
       const rows = Number(body.rows ?? 150)
+      const pad = Number(body.pad ?? 0)
       sparseMode = {
         remaining: Number.isFinite(calls) && calls > 0 ? calls : Infinity,
         chunks: Number.isFinite(chunks) && chunks >= 2 ? chunks : 11,
         gapMs: Number.isFinite(gapMs) && gapMs >= 0 ? gapMs : 2500,
-        rows: Number.isFinite(rows) && rows >= 0 ? rows : 150
+        rows: Number.isFinite(rows) && rows >= 0 ? rows : 150,
+        pad: Number.isFinite(pad) && pad >= 0 ? pad : 0
       }
       return json(res, 200, { ok: true })
     } catch (err) {
