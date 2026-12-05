@@ -46,8 +46,14 @@ export function Welcome({
     setError(null)
     try {
       const loaded = await loadAndParse(source)
-      await pushRecent(storage, { source, name: loaded.name })
-      setRecents(await loadRecents(storage))
+      // The recents list is a convenience; the opened app is the point. A
+      // storage hiccup here must never swallow a file that just opened.
+      try {
+        await pushRecent(storage, { source, name: loaded.name })
+        setRecents(await loadRecents(storage))
+      } catch {
+        /* the list simply stays as it was */
+      }
       onLoaded(loaded)
     } catch (err) {
       // A consent Cancel is an answer, not a failure: the banner stays quiet.
@@ -232,7 +238,9 @@ export function Welcome({
                           ? entry.source.url
                           : entry.source.type === 'file'
                             ? entry.source.path
-                            : t('welcome.uploaded')}
+                            : entry.preview
+                              ? `${t('welcome.uploaded')} · ${entry.preview}`
+                              : t('welcome.uploaded')}
                       </span>
                     </span>
                     <span className="shrink-0 text-xs text-muted">

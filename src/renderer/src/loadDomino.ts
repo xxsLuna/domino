@@ -3,7 +3,13 @@ import { t } from './i18n'
 import type { DominoFile, ParseError } from '@core/domino/types'
 import type { DominoSource } from '@core/session/prefs'
 import { gateOpenConsent, withoutExternal, type OpenGateResult } from '@core/session/openConsent'
-import { clearCachedText, getCachedText, putCachedText } from '@core/session/registry'
+import {
+  clearCachedText,
+  getCachedText,
+  putCachedText,
+  textForHash
+} from '@core/session/registry'
+import { parseCached } from '@core/session/specCache'
 import { httpFetch, readTextCapped } from '@core/net'
 import { assertBackendTarget, remoteTargetError } from '@core/net/external'
 import { fetchGuarded, TargetBlockedError } from '@core/net/targets'
@@ -69,6 +75,15 @@ export async function loadDominoText(source: DominoSource): Promise<string> {
   switch (source.type) {
     case 'text':
       return source.text
+    case 'remembered': {
+      // A too-large upload, reopened by content hash: the text is wherever
+      // the open that remembered it left it — this session's memory, or the
+      // stored text cache where the platform's storage could hold it. Gone
+      // (web reload, quota) gets the plain words, never a raw storage error.
+      const full = await textForHash(getStorage(), source.hash)
+      if (full === null) throw new DominoLoadError(t('welcome.reopenTooBig'))
+      return full
+    }
     case 'file': {
       if (source.text !== undefined) return source.text
       if (window.dominoBridge) return window.dominoBridge.readFile(source.path)
@@ -271,9 +286,11 @@ export async function loadAndParse(source: DominoSource): Promise<LoadedDomino> 
  * Parse loaded text into a LoadedDomino (null when the file can't open).
  * Every path that builds one — first open, cached reopen, offline fallback,
  * a reload inside the runtime — goes through here, so warnings never vanish.
+ * The parse itself is cached by content hash (specCache): reopening the same
+ * text does not re-scan it.
  */
 export function parseLoaded(text: string, source: DominoSource): LoadedDomino | null {
-  const result = parseDomino(text)
+  const result = parseCached(text)
   if (!result.ok || !result.domino) return null
   // The file opens only if its own backend is a place this app may talk to.
   const blocked = blockedBackend(result.domino.api.baseUrl)

@@ -1,12 +1,14 @@
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import type { DominoSource, KeyValueStorage } from './prefs'
 import { pushRecent } from './prefs'
+import { hashContext } from './session'
 import {
+  __resetTextMemory,
   clearCachedText,
   getCachedText,
   putCachedText,
   sourceKey,
-  textCacheLimit
+  textForHash
 } from './registry'
 
 function memStorage(): KeyValueStorage & { map: Map<string, string> } {
@@ -29,10 +31,21 @@ const url = (u: string): DominoSource => ({ type: 'url', url: u })
 const file = (p: string): DominoSource => ({ type: 'file', path: p })
 const text = (t: string): DominoSource => ({ type: 'text', text: t })
 
+beforeEach(() => {
+  // The memory layer is module state: tests must not inherit each other's cache.
+  __resetTextMemory()
+})
+
 describe('sourceKey', () => {
   it('gives each distinct text upload its own key (old code collided on "text")', () => {
     expect(sourceKey(text('a'))).not.toBe(sourceKey(text('b')))
     expect(sourceKey(text('a'))).toBe(sourceKey(text('a')))
+  })
+
+  it('keys a remembered pointer exactly like the same content inline', () => {
+    expect(sourceKey({ type: 'remembered', hash: hashContext('a'), size: 1 })).toBe(
+      sourceKey(text('a'))
+    )
   })
 
   it('separates url and file sources by address', () => {
@@ -52,14 +65,53 @@ describe('text cache', () => {
     expect(await getCachedText(s, url('https://x/other.domino'))).toBeNull()
   })
 
-  it('never caches text sources (they live in recents already) or inline domino:// payloads', async () => {
+  it('keeps small text sources out of the cache (the recents list carries them)', async () => {
     const s = memStorage()
     await putCachedText(s, text('hello'), 'hello')
     await putCachedText(s, url('domino://app?c=AAAA'), 'AAAA')
     expect(s.map.size).toBe(0)
   })
 
-  it('evicts the least recently used entry beyond the cap', async () => {
+  it('caches a large text upload so a pointer in recents can reopen it', async () => {
+    const s = memStorage()
+    const big = 'x'.repeat(100_000)
+    await putCachedText(s, text(big), big)
+    expect(s.map.size).toBeGreaterThan(0)
+    expect(await getCachedText(s, text(big))).toBe(big)
+    expect(
+      await getCachedText(s, { type: 'remembered', hash: hashContext(big), size: big.length })
+    ).toBe(big)
+  })
+
+  it('serves a remembered pointer from memory when the storage write hit the quota', async () => {
+    // Web shape: localStorage refuses megabytes; the open must still reopen
+    // this session, quietly, and stop re-attempting the doomed write.
+    let attempts = 0
+    const s = memStorage()
+    const realSet = s.set
+    s.set = async (k, v) => {
+      if (v.length > 50_000) {
+        attempts++
+        throw new Error('QuotaExceededError')
+      }
+      await realSet(k, v)
+    }
+    const big = 'y'.repeat(100_000)
+    await putCachedText(s, text(big), big) // the storage write fails inside
+    expect(await getCachedText(s, text(big))).toBe(big) // memory holds it
+    await putCachedText(s, text(big), big) // reopen: no re-attempt of a refused blob
+    expect(attempts).toBe(1)
+  })
+
+  it('resolves a pointer from stored text after the memory layer is gone', async () => {
+    const s = memStorage()
+    const big = 'z'.repeat(100_000)
+    await putCachedText(s, text(big), big)
+    __resetTextMemory() // the page reloaded; only the stored blob remains
+    expect(await textForHash(s, hashContext(big))).toBe(big)
+  })
+
+  it('evicts the least recently used entry beyond the count cap', async () => {
     const s = memStorage()
     for (let i = 0; i < 12; i++) {
       await putCachedText(s, url(`https://x/${i}.domino`), `body-${i}`)
@@ -68,6 +120,23 @@ describe('text cache', () => {
     expect(await getCachedText(s, url('https://x/1.domino'))).toBeNull()
     expect(await getCachedText(s, url('https://x/2.domino'))).toBe('body-2')
     expect(await getCachedText(s, url('https://x/11.domino'))).toBe('body-11')
+  })
+
+  it('evicts for the total byte budget, not just the entry count', async () => {
+    // Budget 8M chars, 3 entries of 3M: the oldest can no longer fit.
+    const s = memStorage()
+    const big = (c: string) => c.repeat(3_000_000)
+    await putCachedText(s, url('https://x/1.domino'), big('1'))
+    await putCachedText(s, url('https://x/2.domino'), big('2'))
+    await putCachedText(s, url('https://x/3.domino'), big('3'))
+    // LRU + memory together: the first entry is gone from both layers.
+    expect(await getCachedText(s, url('https://x/1.domino'))).toBeNull()
+    expect(await getCachedText(s, url('https://x/2.domino'))).not.toBeNull()
+    expect(await getCachedText(s, url('https://x/3.domino'))).not.toBeNull()
+    // its blob was removed too — the store does not rot with orphans
+    expect(s.map.get('domino:text-index')).toContain('https://x/3.domino')
+    expect(JSON.parse(s.map.get('domino:text-index')!)).toHaveLength(2)
+    expect([...s.map.keys()].filter((k) => k.startsWith('domino:text:'))).toHaveLength(2)
   })
 
   it('reuses one slot when the same source is re-fetched with new text', async () => {
@@ -81,7 +150,8 @@ describe('text cache', () => {
 
   it('drops oversized texts instead of blowing the storage budget', async () => {
     const s = memStorage()
-    await putCachedText(s, url('https://x/big.domino'), 'x'.repeat(512_001))
+    const huge = 'x'.repeat(4_000_001) // past MAX_TEXT_CHARS: never openable anyway
+    await putCachedText(s, url('https://x/big.domino'), huge)
     expect(await getCachedText(s, url('https://x/big.domino'))).toBeNull()
     expect(s.map.size).toBe(0)
   })
@@ -134,11 +204,88 @@ describe('pushRecent identity', () => {
   })
 })
 
-describe('textCacheLimit', () => {
-  it('gives an export with its [screens] embed a larger budget', () => {
-    expect(textCacheLimit('[meta]\nname = A\n')).toBe(512_000)
-    expect(textCacheLimit('[meta]\nname = A\n\n[screens] ; app\nspec = {}\n')).toBe(1_500_000)
-    // A mention inside prose is not a section.
-    expect(textCacheLimit('[guide]\nSee the [screens] section.\n')).toBe(512_000)
+describe('recents shape (the localStorage budget)', () => {
+  it('carries a small upload whole, as always', async () => {
+    const s = memStorage()
+    const list = await pushRecent(s, { source: text('[meta]\nname = A'), name: 'A' })
+    expect(list[0].source).toEqual({ type: 'text', text: '[meta]\nname = A' })
+    expect(list[0].preview).toBeUndefined()
+  })
+
+  it('stores a big upload as name, size, hash and a bounded preview — never the text', async () => {
+    const s = memStorage()
+    const big = `[meta]\nname = Big\n\n[guide]\n${'body '.repeat(20_000)}`
+    const list = await pushRecent(s, { source: text(big), name: 'Big' })
+    expect(list[0].source).toEqual({
+      type: 'remembered',
+      hash: hashContext(big),
+      size: big.length
+    })
+    expect(list[0].preview).toBeDefined()
+    expect(list[0].preview!.length).toBeLessThanOrEqual(200)
+    expect(list[0].preview).not.toMatch(/\s\s|\n/) // one clean line
+    // The point of the whole exercise: the stored recents key stays tiny
+    // whatever was uploaded, and no entry carries the text itself.
+    const stored = s.map.get('domino:recents')!
+    expect(stored.length).toBeLessThan(2_000)
+    expect(stored).not.toMatch(/"text"\s*:/)
+  })
+
+  it('dedupes a remembered upload against its own pointer', async () => {
+    const s = memStorage()
+    const big = 'x'.repeat(100_000)
+    await pushRecent(s, { source: text(big), name: 'One' })
+    const list = await pushRecent(s, {
+      source: { type: 'remembered', hash: hashContext(big), size: big.length },
+      name: 'One'
+    })
+    expect(list).toHaveLength(1)
+  })
+
+  it('keeps the newest 8 entries', async () => {
+    const s = memStorage()
+    let list: Awaited<ReturnType<typeof pushRecent>> = []
+    for (let i = 0; i < 10; i++) {
+      list = await pushRecent(s, { source: text(`app ${i}`), name: `App ${i}` })
+    }
+    expect(list).toHaveLength(8)
+    expect(list[0].name).toBe('App 9')
+  })
+})
+
+describe('memory-layer LRU', () => {
+  it('holds only its own budget of big uploads while storage keeps what fits', async () => {
+    // Three 2.5M uploads: storage (8M budget) holds all three, memory (6M)
+    // the two newest only.
+    const s = memStorage()
+    const big = (c: string) => c.repeat(2_500_000)
+    await putCachedText(s, text(big('1')), big('1'))
+    await putCachedText(s, text(big('2')), big('2'))
+    await putCachedText(s, text(big('3')), big('3'))
+    expect(s.map.size).toBeGreaterThanOrEqual(4) // 3 blobs + the index
+    const reads: string[] = []
+    const realGet = s.get
+    s.get = async (k) => {
+      reads.push(k)
+      return realGet(k)
+    }
+    expect(await getCachedText(s, text(big('3')))).toBe(big('3'))
+    expect(reads).toEqual([]) // the newest is pure memory — no storage read
+    expect(await getCachedText(s, text(big('1')))).toBe(big('1'))
+    expect(reads.length).toBe(1) // the memory-evicted one reads through
+  })
+
+  it('serves a memory hit without reading the blob', async () => {
+    const s = memStorage()
+    await putCachedText(s, url('https://x/a.domino'), 'body')
+    const reads: string[] = []
+    const realGet = s.get
+    s.get = async (k) => {
+      reads.push(k)
+      return realGet(k)
+    }
+    expect(await getCachedText(s, url('https://x/a.domino'))).toBe('body')
+    // only the index is consulted; the megabyte blob never leaves storage
+    expect(reads).toEqual(['domino:text-index'])
   })
 })
