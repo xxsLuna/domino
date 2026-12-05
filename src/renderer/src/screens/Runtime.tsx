@@ -2,6 +2,7 @@ import {
   startTransition,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -52,6 +53,10 @@ import {
   PREGEN_TIMEOUT_MS
 } from '@core/agent/pregen'
 import { compactHistory } from '@core/agent/history'
+import {
+  BAR_OVERFLOW_ITEMS,
+  BAR_OVERFLOW_MENU_KEY
+} from './runtimeOverflow'
 import { nextSpecChars, renderProgress } from '@core/agent/progress'
 import { interpolateBodyFields, interpolateCallPath, selectedRecordId } from '@core/domino/actions'
 import {
@@ -523,6 +528,28 @@ export function Runtime({
   const [exportOpen, setExportOpen] = useState(false)
   /** Right-side screen-history drawer (collapsed by default). */
   const [historyOpen, setHistoryOpen] = useState(false)
+  /** The drawer as a dialog: its title node, its own element, and the control
+   *  that opened it (focus returns there on close). */
+  const historyTitleId = useId()
+  const historyPanelRef = useRef<HTMLElement | null>(null)
+  const historyTriggerRef = useRef<HTMLElement | null>(null)
+  /**
+   * Open the history drawer and remember who opened it, so closing hands the
+   * caret back. Menu openers pass their (persistent) trigger button rather
+   * than the menu item, which unmounts the moment the action fires. Pressing
+   * the bar toggle while the drawer is up closes it instead.
+   */
+  const openHistory = useCallback(
+    (trigger: HTMLElement | null): void => {
+      setHistoryOpen((was) => {
+        if (was) return false
+        if (trigger?.isConnected) historyTriggerRef.current = trigger
+        return true
+      })
+    },
+    []
+  )
+
   /** Queued edit requests ({text, pageId}), applied one at a time. */
   const editQueueRef = useRef<Array<{ text: string; pageId: string }>>([])
   const editDraining = useRef(false)
@@ -3196,6 +3223,81 @@ export function Runtime({
   // …but while the history drawer is open, back closes the drawer (newest wins).
   useBackHandler(historyOpen, () => setHistoryOpen(false))
 
+  // The drawer behaves as a modal dialog: focus moves in when it opens, the
+  // page behind stops scrolling (the scrim dims it on any viewport), and on
+  // close — scrim, close button, Escape or a restore — focus returns to the
+  // control that opened it. role/aria-modal/aria-labelledby ride on the
+  // element itself, only while open (a hidden landmark needs no dialog name).
+  useLayoutEffect(() => {
+    if (!historyOpen) return
+    const panel = historyPanelRef.current
+    const focusables = (): HTMLElement[] =>
+      Array.from(
+        panel?.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        ) ?? []
+      )
+    ;(focusables()[0] ?? panel)?.focus()
+    // A closing menu restores focus to ITS trigger a beat later (unmount
+    // effects land after this one): if that stole the caret out of the just
+    // opened dialog, take it back — a modal owns the caret while it is up.
+    const raf = requestAnimationFrame(() => {
+      if (!document.activeElement?.closest('.history-panel')) {
+        ;(focusables()[0] ?? panel)?.focus()
+      }
+    })
+    const bodyWasOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      cancelAnimationFrame(raf)
+      document.body.style.overflow = bodyWasOverflow
+      const trigger = historyTriggerRef.current
+      historyTriggerRef.current = null
+      if (trigger?.isConnected) {
+        trigger.focus()
+        // React 19 re-asserts the pre-event focus after a discrete-event
+        // commit (it lands back on the drawer), and the panel's 0.22s
+        // visibility transition then drops it to <body>: one frame later,
+        // when the drawer is verifiably closed, hand the caret to the trigger.
+        requestAnimationFrame(() => {
+          if (!document.querySelector('.history-panel.is-open')) trigger.focus()
+        })
+      }
+    }
+  }, [historyOpen])
+
+  // Tab/Shift+Tab cycle inside the drawer; Escape closes it (focus then
+  // returns to the trigger through the effect above).
+  const onHistoryDrawerKeys = (e: React.KeyboardEvent): void => {
+    if (e.key === 'Escape') {
+      e.stopPropagation()
+      setHistoryOpen(false)
+      return
+    }
+    if (e.key !== 'Tab') return
+    const panel = historyPanelRef.current
+    if (!panel) return
+    const items = Array.from(
+      panel.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      )
+    )
+    if (items.length === 0) {
+      e.preventDefault()
+      return
+    }
+    const active = document.activeElement as HTMLElement | null
+    const idx = active ? items.indexOf(active) : -1
+    const atStart = idx <= 0 && e.shiftKey
+    const atEnd = idx === items.length - 1 && !e.shiftKey
+    if (idx === -1 || atStart || atEnd) {
+      e.preventDefault()
+      const next = e.shiftKey ? items[items.length - 1] : items[0]
+      next?.focus()
+    }
+  }
+
+
   /* ----------------------------- interactions ---------------------------- */
 
   /**
@@ -4878,6 +4980,20 @@ export function Runtime({
   const menuOpenRef = useRef(false)
   const dragCloseRef = useRef(false)
   const handleRef = useRef<HTMLButtonElement | null>(null)
+  /**
+   * Phones: the condensed top bar carries an overflow (⋯) menu holding the
+   * very actions the wide bar shows as buttons but the narrow one hides —
+   * history, export, structure view (BAR_OVERFLOW_ITEMS, 1:1 by contract).
+   * Wide layouts never render this button, so desktop and tablet are unchanged.
+   */
+  const [barMenuOpen, setBarMenuOpen] = useState(false)
+  const barOverflowRef = useRef<HTMLButtonElement | null>(null)
+  const historyBtnRef = useRef<HTMLButtonElement | null>(null)
+  const barMenuAction = (key: React.Key): void => {
+    if (key === 'history') openHistory(barOverflowRef.current)
+    else if (key === 'export') setExportOpen(true)
+    else if (key === 'inspect') setChrome(chrome === 'app' ? 'inspect' : 'app')
+  }
   useEffect(() => {
     const el = handleRef.current
     if (!el) return
@@ -4971,6 +5087,7 @@ export function Runtime({
     setDevMenuOpen(false)
   })
   useBackHandler(editOpen, () => setEditOpen(false))
+  useBackHandler(barMenuOpen, () => setBarMenuOpen(false))
   useBackHandler(rebuildOpen, () => setRebuildOpen(false))
   useBackHandler(exportOpen, () => setExportOpen(false))
   useBackHandler(graphOpen, () => setGraphOpen(false))
@@ -5001,7 +5118,7 @@ export function Runtime({
     { key: 'forward', label: t('rt.forward'), icon: 'arrow-right', run: goForward },
     { key: 'export', label: t('rt.export'), icon: 'download', run: () => setExportOpen(true) },
     { key: 'share', label: t('rt.share'), icon: 'link', run: () => shareLink() },
-    { key: 'history', label: t('rt.history'), icon: 'history', run: () => setHistoryOpen(true) },
+    { key: 'history', label: t('rt.history'), icon: 'history', run: () => openHistory(null) },
     {
       key: 'inspect',
       label: chrome === 'app' ? t('rt.inspectOn') : t('rt.inspectOff'),
@@ -5051,7 +5168,7 @@ export function Runtime({
     else if (key === 'refresh') refreshPage()
     else if (key === 'export') setExportOpen(true)
     else if (key === 'share') shareLink()
-    else if (key === 'history') setHistoryOpen(true)
+    else if (key === 'history') openHistory(handleRef.current)
     else if (key === 'handle-side') {
       // Cross-wall moves live here: swiping horizontally from the very edge
       // belongs to the system back gesture, so the wall flips via the menu.
@@ -5166,7 +5283,7 @@ export function Runtime({
           {streaming ? (
             <>
               <span
-                className="flex items-center gap-2 text-xs text-muted"
+                className="flex items-center gap-2 text-xs text-muted hide-phone"
                 role="status"
                 aria-live="polite"
               >
@@ -5190,12 +5307,17 @@ export function Runtime({
             </>
           ) : null}
           {lastUsage !== null ? (
-            <span className="usage-chip" role="status">
+            <span className="usage-chip hide-phone" role="status">
               {t('rt.usageTurn', { n: fmtTokens(lastUsage) })}
             </span>
           ) : null}
           {needsKey ? (
-            <Button size="sm" variant="outline" className="text-warning" onPress={onOpenSettings}>
+            <Button
+              size="sm"
+              variant="outline"
+              className="text-warning hide-phone"
+              onPress={onOpenSettings}
+            >
               <Icon name="key" />
               <span className="hide-phone">{t('rt.byok')}</span>
             </Button>
@@ -5231,9 +5353,10 @@ export function Runtime({
           <BarButton
             label={t('rt.history')}
             icon="history"
-            onPress={() => setHistoryOpen((v) => !v)}
+            onPress={() => openHistory(historyBtnRef.current)}
             active={historyOpen}
             className="hide-phone"
+            btnRef={historyBtnRef}
           />
           <BarButton
             label={t('rt.rebuild')}
@@ -5254,6 +5377,43 @@ export function Runtime({
             onPress={onHome}
             className="hide-phone"
           />
+          {/* Phones: the overflow (⋯) menu — it replaces exactly the actions
+              the condensed bar hides (history, export, structure view; the
+              BAR_OVERFLOW_ITEMS contract) and nothing else. react-aria owns
+              its keyboard loop: Enter/Space opens, arrows move, Escape closes
+              and lands back on this button. */}
+          <Dropdown isOpen={barMenuOpen} onOpenChange={setBarMenuOpen}>
+            <Button
+              ref={barOverflowRef}
+              isIconOnly
+              size="sm"
+              variant="ghost"
+              className="app-bar-overflow phone-only"
+              aria-label={t(BAR_OVERFLOW_MENU_KEY)}
+            >
+              <Icon name="more" size={18} />
+            </Button>
+            <Dropdown.Popover placement="bottom end">
+              <Dropdown.Menu
+                aria-label={t(BAR_OVERFLOW_MENU_KEY)}
+                onAction={(key) => {
+                  setBarMenuOpen(false)
+                  barMenuAction(key)
+                }}
+              >
+                {BAR_OVERFLOW_ITEMS.map((item) => (
+                  <Dropdown.Item key={item.key} id={item.key} textValue={t(item.labelKey)}>
+                    <Icon name={item.icon} />
+                    <Label>
+                      {item.key === 'inspect' && chrome === 'inspect'
+                        ? t('rt.inspectOff')
+                        : t(item.labelKey)}
+                    </Label>
+                  </Dropdown.Item>
+                ))}
+              </Dropdown.Menu>
+            </Dropdown.Popover>
+          </Dropdown>
         </div>
       </header>
       {/* Phones: the bar is too narrow for a status line — a floating pill
@@ -5722,9 +5882,9 @@ export function Runtime({
           onScroll={onBodyScroll}
           data-centered={!hasNav && !sheetMode ? 'true' : undefined}
         >
-          {/* One floating column: banners stack, never overlap (they used to
-              share absolute top:0 on centered pages, so the later one painted
-              over the earlier one's buttons). */}
+          {/* One banner column, in flow above the page: banners stack and a
+              banner appearing pushes the page (re-centering on centered
+              screens) — it never paints over the page's own content. */}
           <div className="runtime-banners">
           {loaded.openConsent?.answer === 'declined' &&
           loaded.openConsent.externalDeclared &&
@@ -5932,14 +6092,26 @@ export function Runtime({
         tick={graphTick}
       />
 
-      {/* Right-side screen history: every settled moment; click restores it. */}
-      {historyOpen ? <div className="history-scrim" onClick={() => setHistoryOpen(false)} /> : null}
+      {/* Right-side screen history: every settled moment; click restores it.
+          While open it is a modal dialog: labelled by its title, focus trapped
+          inside, Escape/scrim/back close it, scrim dims and locks the page. */}
+      {historyOpen ? (
+        <div className="history-scrim" aria-hidden onClick={() => setHistoryOpen(false)} />
+      ) : null}
       <aside
+        ref={historyPanelRef}
         className={`history-panel${historyOpen ? ' is-open' : ''}`}
-        aria-label={t('rt.history')}
+        aria-label={historyOpen ? undefined : t('rt.history')}
+        role={historyOpen ? 'dialog' : undefined}
+        aria-modal={historyOpen ? true : undefined}
+        aria-labelledby={historyOpen ? historyTitleId : undefined}
+        tabIndex={-1}
+        onKeyDown={onHistoryDrawerKeys}
       >
         <div className="history-panel-head">
-          <span className="history-panel-title">{t('rt.history')}</span>
+          <span className="history-panel-title" id={historyTitleId}>
+            {t('rt.history')}
+          </span>
           <span className="history-total">{t('rt.usageTurn', { n: fmtTokens(usageTotal) })}</span>
           <Button
             isIconOnly
@@ -6019,7 +6191,8 @@ function BarButton({
   onPress,
   isDisabled,
   active,
-  className
+  className,
+  btnRef
 }: {
   label: string
   icon: string
@@ -6027,10 +6200,13 @@ function BarButton({
   isDisabled?: boolean
   active?: boolean
   className?: string
+  /** Set when a caller must hand focus back to this button later (drawer). */
+  btnRef?: React.Ref<HTMLButtonElement>
 }): React.JSX.Element {
   return (
     <Tooltip delay={600}>
       <Button
+        ref={btnRef}
         isIconOnly
         size="sm"
         variant={active ? 'secondary' : 'ghost'}

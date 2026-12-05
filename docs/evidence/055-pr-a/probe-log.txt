@@ -1,0 +1,15 @@
+390px bar state: {"appBar":"visible","actions":["이전 화면 (⌘[):V","다음 화면 (⌘]):H","구조 보기 (컴포넌트 카드):H","페이지 관계도:H","화면 다시 그리기:H","domino 내보내기:H","링크 복사:H","화면 히스토리:H","처음부터 다시 만들기:H","설정:H","domino 닫기:H","더보기 메뉴:V"]}
+edge handle visible at 390px: true
+overflow button count: 1
+overflow items: ["화면 히스토리","domino 내보내기","구조 보기 (컴포넌트 카드)"]
+focus after Escape: "더보기 메뉴"
+menu open via Enter, focused item: "화면 히스토리"
+export overlay open via keyboard: true
+drawer DOM dump (390): {"role":"dialog","modal":"true","labelledby":"_r_p_","titleText":"화면 히스토리","scrimPresent":true,"bodyOverflow":"hidden","focusInside":true,"focusFirst":"BUTTON:히스토리 닫기"}
+Tab cycle log: ["BUTTON:히스토리 닫기:inDrawer","BUTTON:history-item:inDrawer","BUTTON:히스토리 닫기:inDrawer","BUTTON:history-item:inDrawer","BUTTON:히스토리 닫기:inDrawer","BUTTON:history-item:inDrawer"]
+after Escape: {"open":false,"focus":"BUTTON:더보기 메뉴"}
+tap overflow export -> chooser shown: true
+tap overflow structure view -> inspect cards shown: true
+1280px overflow button count (must be 0): 0
+1280 bar state: {"appBar":"visible","actions":["이전 화면 (⌘[):V","다음 화면 (⌘]):V","구조 보기 (컴포넌트 카드):V","페이지 관계도:V","화면 다시 그리기:V","domino 내보내기:V","링크 복사:V","화면 히스토리:V","처음부터 다시 만들기:V","설정:V","domino 닫기:V","더보기 메뉴:H"]}
+drawer DOM dump (1280): {"role":"dialog","modal":"true","labelledby":"_r_p_","titleText":"화면 히스토리"}
