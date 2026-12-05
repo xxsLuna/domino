@@ -64,6 +64,32 @@ afterEach(() => {
   setHttpFetch((input, init) => globalThis.fetch(input, init))
 })
 
+describe('stream idle window', () => {
+  it('forwards a tightened idle window to the adapter request (background builds)', async () => {
+    const seen: ChatRequest[] = []
+    const history: ChatMessage[] = [{ role: 'user', content: 'go' }]
+    await collect(
+      runAgentTurn({
+        adapter: scripted([{ calls: [render()] }], seen),
+        system: 's',
+        history,
+        api: API,
+        streamIdleTimeoutMs: 12_000
+      })
+    )
+    expect(seen[0]?.idleTimeoutMs).toBe(12_000)
+  })
+
+  it('leaves the request untouched when the caller has no override (user turns)', async () => {
+    const seen: ChatRequest[] = []
+    const history: ChatMessage[] = [{ role: 'user', content: 'go' }]
+    await collect(
+      runAgentTurn({ adapter: scripted([{ calls: [render()] }], seen), system: 's', history, api: API })
+    )
+    expect(seen[0]).not.toHaveProperty('idleTimeoutMs')
+  })
+})
+
 describe('navigate', () => {
   it('to a known page ends the turn after one pass', async () => {
     const seen: ChatRequest[] = []

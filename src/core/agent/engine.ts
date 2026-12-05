@@ -189,6 +189,12 @@ export interface AgentTurnOptions {
    * Omitted (tests, pregen): no binding check.
    */
   dataSnapshots?: () => Record<string, unknown>
+  /**
+   * Shorten the per-request silence window below LLM_IDLE_TIMEOUT_MS —
+   * background builds pass PREGEN_IDLE_TIMEOUT_MS so a stalled build releases
+   * its adopting press in seconds. Every other request keeps the default.
+   */
+  streamIdleTimeoutMs?: number
 }
 
 /** What one render_ui call amounted to, decided before any tool runs. */
@@ -305,6 +311,7 @@ export async function* runAgentTurn(opts: AgentTurnOptions): AsyncGenerator<Agen
       }
       if (opts.signal) request.signal = opts.signal
       if (opts.cacheKey) request.cacheKey = opts.cacheKey
+      if (opts.streamIdleTimeoutMs !== undefined) request.idleTimeoutMs = opts.streamIdleTimeoutMs
       let lastPreviewAt = 0
       let lastProgressAt = 0
 

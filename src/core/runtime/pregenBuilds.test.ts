@@ -104,6 +104,27 @@ describe('PregenBuilds', () => {
     await b.done
     expect(seen).toEqual([{ spec: null, deps: {} }])
   })
+
+  it('a released adoption keeps the build running on its own controller', async () => {
+    // The lane separation contract: a user turn leaving an adoption (or a
+    // new turn aborting the adoption lane) must never cancel the background
+    // build — it finishes as an ordinary build and merges silently.
+    const builds = new PregenBuilds()
+    const c = controlled()
+    const bg: BuildResult[] = []
+    const b = builds.start('page:a', 'page', 'a', c.run, (r) => (bg.push(r), true))
+    const adoption = { onPreview: () => {}, onSettle: () => true }
+    builds.adopt('page:a', adoption)
+    // The lane's own AbortController dies (what the runtime wires to release):
+    const lane = new AbortController()
+    lane.signal.addEventListener('abort', () => builds.release(b, adoption), { once: true })
+    lane.abort()
+    expect(b.controller.signal.aborted).toBe(false)
+    c.finish({ spec: spec('a'), deps: {} })
+    await b.done
+    expect(bg).toHaveLength(1)
+    expect(bg[0].spec?.page).toBe('a')
+  })
 })
 
 describe('runPool', () => {

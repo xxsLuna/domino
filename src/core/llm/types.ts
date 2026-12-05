@@ -150,6 +150,12 @@ export interface ChatRequest {
   signal?: AbortSignal
   /** Stable per-domino prompt-cache routing key (sent where the provider takes one). */
   cacheKey?: string
+  /**
+   * Shorten the silence window for THIS request (background builds use a
+   * tighter one than a user turn, see PREGEN_IDLE_TIMEOUT_MS). Unset: the
+   * adapter's default (LLM_IDLE_TIMEOUT_MS).
+   */
+  idleTimeoutMs?: number
 }
 
 export interface LLMAdapter {
