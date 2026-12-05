@@ -1,6 +1,6 @@
 # 미드세션 에러 배너 겹침 덤프 — ExampleCRM 로그인(central page)에서 Sign in 실패 직후
 # rect = [top, bottom, left, right] (CSS px), overlapY = 에러 배너와 페이지 제목 수직 교집합
-# 측정은 e2e/error-overlap-probe.mjs
+# 측정은 PR에 넣지 않은 일회성 프로브 스크립트로 수행
 
 ## 0.5.4 (수정 전, before/error-*.png) — 배너가 absolute로 콘텐츠 위에 뜸
 세로 390x844:
