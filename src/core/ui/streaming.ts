@@ -144,11 +144,12 @@ export function streamView(current: UiSpec | null, preview: UiSpec): StreamView 
   // matching so the line can carry the reorder proxy: a name-fallback match
   // whose props.text (whitespace-normalised, case and digits kept) equals
   // ANOTHER old slot's text and differs from its own is content that moved
-  // between slots — reorder=1, boolean, however many slots match. Slots with
-  // no text to compare on either side (images, charts) cannot speak: they are
-  // excluded and counted as reorder_undetectable, which is why the number is
-  // a lower bound and never proof that reorders are rare. Text and content
-  // itself never reach the log — only booleans and counts.
+  // between slots — ` reorder=1` is printed only then, boolean, however many
+  // slots match. Slots with no text to compare on either side (images,
+  // charts) cannot speak: excluded from the comparison and counted in
+  // reorder_undetectable, printed on every line even at 0 — the floor that
+  // makes the flag a lower bound, never proof that reorders are rare. Text
+  // and content itself never reach the log — only flags and counts.
   if (import.meta.env.DEV) {
     const ids = next.layout.map((n) => n.id).filter((id): id is string => id !== undefined)
     const churn = ids.length >= 2 && fullChurn
@@ -171,7 +172,7 @@ export function streamView(current: UiSpec | null, preview: UiSpec): StreamView 
           else if (mine !== own && oldTexts.some((t, i) => i !== slot && t === mine)) reorder = true
         }
         console.log(
-          `[domino-churn] page=${preview.page} incomingIds=${ids.length} prevIds=${prev.layout.filter((n) => n.id !== undefined).length} reorder=${reorder ? 1 : 0} reorder_undetectable=${undetectable}`
+          `[domino-churn] page=${preview.page} incomingIds=${ids.length} prevIds=${prev.layout.filter((n) => n.id !== undefined).length}${reorder ? ' reorder=1' : ''} reorder_undetectable=${undetectable}`
         )
       }
     }

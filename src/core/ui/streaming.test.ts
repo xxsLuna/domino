@@ -273,8 +273,10 @@ describe('streamView under id churn', () => {
     expect(log).not.toHaveBeenCalled()
     streamView(current, stage(2))
     expect(log).toHaveBeenCalledTimes(1) // ids counted, not layout length
+    // No reorder: the reorder token is carried only by a line that flagged
+    // one; the undetectable floor is printed on every line.
     expect(log).toHaveBeenCalledWith(
-      '[domino-churn] page=leads incomingIds=2 prevIds=3 reorder=0 reorder_undetectable=1'
+      '[domino-churn] page=leads incomingIds=2 prevIds=3 reorder_undetectable=1'
     )
     log.mockClear()
     // Later previews of the same episode stay quiet: per-preview filled a
@@ -312,12 +314,65 @@ describe('streamView under id churn', () => {
     expect(log).toHaveBeenCalledTimes(1)
     expect(log).toHaveBeenCalledWith(expect.stringContaining('reorder=1 reorder_undetectable=0'))
     // A churn that rewrites ids and values finds no text match elsewhere:
-    // no reorder, and its text-less slots count as undetectable.
+    // no reorder token at all, and its text-less slots count as undetectable.
     streamView(current, spec('leads', [cn('PageHeader', 'h1', 0)])) // re-arm
     log.mockClear()
     streamView(current, stage(3))
     expect(log).toHaveBeenCalledTimes(1)
-    expect(log).toHaveBeenCalledWith(expect.stringContaining('reorder=0 reorder_undetectable=2'))
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('reorder_undetectable=2'))
+    expect(log).not.toHaveBeenCalledWith(expect.stringContaining('reorder=1'))
+  })
+
+  it('a swap of text-less nodes prints no reorder and feeds the undetectable count', () => {
+    // The mis-flag the props-JSON fallback caused, as a case of its own: two
+    // Charts with different props swap slots, and their props JSON would have
+    // "matched" each other's old slot. Text only: neither slot can speak, so
+    // the line carries no reorder token and both land in the floor count.
+    const dash = spec('leads', [
+      cn('Chart', 'c1', 0, { series: 'north' }),
+      cn('Chart', 'c2', 1, { series: 'south' }),
+      cn('StatCard', 's1', 2)
+    ])
+    streamView(dash, spec('leads', [cn('Chart', 'c1', 0, { series: 'north' })])) // re-arm
+    log.mockClear()
+    streamView(
+      dash,
+      spec('leads', [
+        cn('Chart', 'n1', 0, { series: 'south' }),
+        cn('Chart', 'n2', 1, { series: 'north' }),
+        cn('StatCard', 's2', 2)
+      ])
+    )
+    expect(log).toHaveBeenCalledTimes(1)
+    expect(log).toHaveBeenCalledWith(
+      '[domino-churn] page=leads incomingIds=3 prevIds=3 reorder_undetectable=2'
+    )
+  })
+
+  it('flags a moved text that differs only by whitespace', () => {
+    // The miss the raw-text comparison caused: 'Bob ' moved to another slot,
+    // differing only in whitespace. Whitespace runs fold to one space and the
+    // ends trim, while case and digits stay — so the move flags, both slots
+    // have text (nothing undetectable), and the floor prints even at 0.
+    const board = spec('leads', [
+      cn('LeadCard', 'o1', 0, { text: 'Alice' }),
+      cn('LeadCard', 'o2', 1, { text: 'Bob' }),
+      cn('LeadCard', 'o3', 2, { text: 'Carol' })
+    ])
+    streamView(board, spec('leads', [cn('LeadCard', 'o1', 0, { text: 'Alice' })])) // re-arm
+    log.mockClear()
+    streamView(
+      board,
+      spec('leads', [
+        cn('LeadCard', 'n1', 0, { text: 'Bob ' }),
+        cn('LeadCard', 'n2', 1, { text: 'Alice' }),
+        cn('LeadCard', 'n3', 2, { text: 'Carol' })
+      ])
+    )
+    expect(log).toHaveBeenCalledTimes(1)
+    expect(log).toHaveBeenCalledWith(
+      '[domino-churn] page=leads incomingIds=3 prevIds=3 reorder=1 reorder_undetectable=0'
+    )
   })
 
   it('a text-less slot stays undetectable beside a flagged reorder', () => {
