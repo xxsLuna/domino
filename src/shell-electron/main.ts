@@ -118,6 +118,19 @@ protocol.registerSchemesAsPrivileged([
   }
 ])
 
+/**
+ * `DOMINO_KV_MAX_BULK_BYTES` sets the kv store's bulk-memory budget (bytes);
+ * unset or invalid falls back to the store's own default. A QA lever first:
+ * the eviction path must be exercisable on a packaged build without a store
+ * big enough to trip the default on its own.
+ */
+function kvBudgetFromEnv(): number | undefined {
+  const raw = process.env['DOMINO_KV_MAX_BULK_BYTES']
+  if (!raw) return undefined
+  const bytes = Number(raw)
+  return Number.isFinite(bytes) && bytes > 0 ? bytes : undefined
+}
+
 function createWindow(): void {
   // One window is the app. A second instance or an open-file event can arrive
   // while the launch path is still setting up; the first caller wins and the
@@ -539,14 +552,18 @@ if (!gotLock) {
 
     /* ------------- key/value store (BYOK keys, tokens, app data) ------------- */
     // Secrets stay encrypted in secure-store.json; bulk per-domino data lives
-    // in one small file per key (see kvStore.ts). Everything is served from
-    // memory, writes are debounced and flushed before quit.
+    // in one small file per key (see kvStore.ts). Bulk values are served from
+    // memory up to a byte budget (LRU-evicted back to their files, re-read on
+    // demand), writes are debounced and flushed before quit.
     // Test-only: DOMINO_NO_KEYRING=1 simulates a machine whose OS keyring is
     // unusable (the store then keeps secrets session-only; see kvStore.set),
     // so the refusal path can be exercised without touching the real keychain.
     const keyringForcedOff = process.env['DOMINO_NO_KEYRING'] === '1'
     const kv = new KvStore({
       dir: app.getPath('userData'),
+      // QA and power users can set another bulk-memory cap (bytes); unset →
+      // the store's default (see DEFAULT_BULK_BUDGET_BYTES).
+      maxBulkBytes: kvBudgetFromEnv(),
       cipher: {
         available: () => !keyringForcedOff && safeStorage.isEncryptionAvailable(),
         encrypt: (value) => safeStorage.encryptString(value).toString('base64'),

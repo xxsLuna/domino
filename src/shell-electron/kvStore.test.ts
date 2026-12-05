@@ -2,7 +2,14 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { KvStore, bulkFileName, isSecretKey, isSensitiveBulkKey, type Cipher } from './kvStore'
+import {
+  KvStore,
+  bulkFileName,
+  estimateBulkBytes,
+  isSecretKey,
+  isSensitiveBulkKey,
+  type Cipher
+} from './kvStore'
 
 /** Reversible stand-in for safeStorage: base64 with a marker. */
 const cipher: Cipher = {
@@ -206,6 +213,133 @@ describe('KvStore', () => {
       'domino:feeds:A|',
       'domino:token:A|'
     ])
+  })
+
+  describe('bulk memory budget', () => {
+    // Four same-shape keys and same-size values: every entry costs exactly
+    // `s` estimateBulkBytes, so the budget arithmetic below is exact.
+    const keys = ['A', 'B', 'C', 'D'].map((n) => `domino:view:${n}|::auth:false`)
+    const value = 'x'.repeat(1000)
+    const s = estimateBulkBytes(keys[0], value)
+    const openBounded = (maxBulkBytes: number): KvStore =>
+      new KvStore({ dir, cipher, debounceMs: 5, maxBulkBytes })
+    const entryBytes = (n: number): number => estimateBulkBytes(keys[n], value)
+    const put = (n: number, kv: KvStore): Promise<void> => kv.set(keys[n], value)
+
+    it('holds the budget, evicts the LRU entry, and reads it back byte-identical', async () => {
+      const kv = openBounded(2.5 * s)
+      await put(0, kv)
+      await kv.flush()
+      await put(1, kv)
+      await kv.flush()
+      expect(kv.bulkCachedKeys()).toEqual([keys[0], keys[1]])
+      await put(2, kv)
+      await kv.flush()
+      // C entered and pushed the budget: the LRU's oldest (A) is gone from
+      // memory, and the cap held the whole way.
+      expect(kv.bulkCachedKeys()).toEqual([keys[1], keys[2]])
+      expect(kv.bulkStats().memoryBytes).toBe(2 * s)
+      expect(kv.bulkStats().diskKeys).toBe(3)
+      // The evicted value comes back exactly as written…
+      expect(await kv.get(keys[0])).toBe(value)
+      // …and it really came from the file: replace the file behind the
+      // store, push the re-read copy out of the cache the same way C pushed
+      // A out, and read once more.
+      await writeFile(
+        join(dir, 'kv', bulkFileName(keys[0])),
+        JSON.stringify({ k: keys[0], e: cipher.encrypt('SENTINEL') })
+      )
+      expect(await kv.get(keys[1])).toBe(value)
+      expect(await kv.get(keys[2])).toBe(value)
+      expect(kv.bulkCachedKeys()).toEqual([keys[1], keys[2]])
+      expect(await kv.get(keys[0])).toBe('SENTINEL')
+      expect(await open().get(keys[0])).toBe('SENTINEL')
+    })
+
+    it('a get keeps the value fresh, so the LRU evicts the one nobody touched', async () => {
+      const kv = openBounded(2 * s)
+      await put(0, kv)
+      await put(1, kv)
+      await kv.flush()
+      expect(await kv.get(keys[0])).toBe(value) // touch: B is the oldest now
+      await put(2, kv)
+      expect(kv.bulkCachedKeys()).toEqual([keys[0], keys[2]])
+      await kv.flush()
+      expect(kv.bulkCachedKeys()).toEqual([keys[0], keys[2]])
+    })
+
+    it('never evicts a value whose write has not landed: they all reach disk', async () => {
+      const kv = openBounded(s / 2) // not even one entry fits
+      await put(0, kv)
+      await put(1, kv)
+      await put(2, kv)
+      // Nothing is on disk yet — every one of these exists only in memory,
+      // so the budget must keep them even at 3x the cap.
+      expect(kv.bulkCachedKeys()).toEqual([keys[0], keys[1], keys[2]])
+      expect(kv.bulkStats().memoryBytes).toBe(3 * entryBytes(0))
+      expect(kv.dirty).toBe(true)
+      await kv.flush()
+      expect(kv.dirty).toBe(false)
+      const reopened = open()
+      for (const key of keys.slice(0, 3)) expect(await reopened.get(key)).toBe(value)
+    })
+
+    it('a repeated set/get cycle settles at the budget instead of growing', async () => {
+      const kv = openBounded(3 * s)
+      for (let cycle = 0; cycle < 50; cycle++) {
+        await kv.set(keys[cycle % keys.length], value)
+        expect(await kv.get(keys[cycle % keys.length])).toBe(value)
+        await kv.flush()
+        expect(kv.bulkStats().memoryBytes, `cycle ${cycle}`).toBeLessThanOrEqual(3 * s)
+      }
+      // Steady state: the same three entries the fifth cycle settled on,
+      // every key still on disk, nothing pending.
+      expect(kv.bulkStats()).toMatchObject({ cachedKeys: 3, diskKeys: keys.length })
+      expect(kv.dirty).toBe(false)
+      const all = new Map(await kv.entries())
+      expect([...all.keys()].sort()).toEqual([...keys].sort())
+      for (const key of keys) expect(all.get(key)).toBe(value)
+      const reopened = open()
+      for (const key of keys) expect(await reopened.get(key)).toBe(value)
+    })
+
+    it('removing an evicted key deletes its file and does not resurrect it', async () => {
+      const kv = openBounded(2 * s)
+      await put(0, kv)
+      await put(1, kv)
+      await put(2, kv)
+      await kv.flush() // A is evicted (LRU); its file is on disk
+      await kv.remove(keys[0])
+      expect(kv.dirty).toBe(true)
+      // The tombstone is the truth: the stale file still there must not answer.
+      expect(await kv.get(keys[0])).toBeNull()
+      await kv.flush()
+      expect((await readdir(join(dir, 'kv'))).length).toBe(2)
+      expect(await open().get(keys[0])).toBeNull()
+    })
+
+    it('a cold start with more files than the budget caches the freshest and reads the rest on demand', async () => {
+      const seed = open()
+      await put(0, seed)
+      await seed.flush()
+      await put(1, seed)
+      await seed.flush()
+      await put(2, seed)
+      await seed.flush()
+      const reopened = openBounded(2.5 * s)
+      // All three read back intact…
+      for (const key of keys.slice(0, 3)) expect(await reopened.get(key)).toBe(value)
+      // …yet the cache never held more than the budget allowed.
+      expect(reopened.bulkStats().memoryBytes).toBeLessThanOrEqual(2.5 * s)
+      expect(reopened.bulkStats().diskKeys).toBe(3)
+    })
+
+    it('an unbounded budget keeps everything cached', async () => {
+      const kv = openBounded(Infinity)
+      for (const key of keys) await kv.set(key, value)
+      await kv.flush()
+      expect(kv.bulkCachedKeys()).toEqual(keys)
+    })
   })
 
   describe('refusing plaintext secrets', () => {
