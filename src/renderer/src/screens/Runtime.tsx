@@ -159,6 +159,7 @@ import { sleep } from '@core/llm/retry'
 import { httpFetch, readTextCapped } from '@core/net'
 import { assertBackendTarget } from '@core/net/external'
 import { fetchGuarded, TargetBlockedError } from '@core/net/targets'
+import { redactSecrets } from '@core/security/redact'
 import {
   hashContext,
   historyKey,
@@ -909,9 +910,11 @@ export function Runtime({
       // ErrorCard is for USERS: transport strings ("LLM request failed:
       // 401 Unauthorized — <provider paragraph>", fetch TypeErrors) become
       // one local sentence. Provider prose stays reachable as the small
-      // detail row, and the raw text still reaches the console.
+      // detail row, and the raw text still reaches the console — with every
+      // key-shaped run collapsed, because a provider error body can echo
+      // the Authorization value right back (logcat must never carry it).
       const shown = humanLlmError(message, t, status)
-      if (shown.message !== message) console.error('[domino] turn failed:', message)
+      if (shown.message !== message) console.error('[domino] turn failed:', redactSecrets(message))
       const shownMessage = note ? `${shown.message} ${note}` : shown.message
       const fallback = cacheKey ? screensRef.current?.get(cacheKey, schemaHashes()) : null
       if (fallback) {
