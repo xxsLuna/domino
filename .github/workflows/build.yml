@@ -262,11 +262,19 @@ jobs:
             if [ -n "$DUPLICATE" ]; then
               echo "::error::duplicate release assets: $DUPLICATE"
             fi
+            echo "::error::expected 6 release assets, found ${#FILES[@]}"
             ls -l dist-release/ || true
             exit 1
           fi
           echo "release assets (${#FILES[@]}):"
           printf '%s\n' "${FILES[@]}"
+          # A missing artifact used to be silently dropped by nullglob, so a
+          # release could be created with ZERO assets and become Latest — the
+          # updater's pickAsset would find nothing and every user would see
+          # "no update". (This is a draft anyway: only a deliberate
+          # `gh release edit --draft=false` makes it Latest, and a zero-asset
+          # draft can never reach users at all.)
+          echo "release assets verified: count=6 (dmg zip exe AppImage deb apk)"
           gh release create "$TAG" "${FILES[@]}" \
             --draft \
             --target "$GITHUB_SHA" \

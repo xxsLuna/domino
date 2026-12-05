@@ -42,7 +42,12 @@ else
     echo "::error::ANDROID_HOME is not set and APKSIGNER_BIN is empty; cannot locate apksigner."
     exit 2
   fi
-  APKSIGNER="$(ls -d "$SDK"/build-tools/*/ 2>/dev/null | sort -V | tail -1)apksigner"
+  BT_DIR="$(ls -d "$SDK"/build-tools/*/ 2>/dev/null | sort -V | tail -1 || true)"
+  if [ -z "$BT_DIR" ]; then
+    echo "::error::no build-tools under '$SDK/build-tools' — ANDROID_HOME points somewhere without an apksigner."
+    exit 2
+  fi
+  APKSIGNER="${BT_DIR}apksigner"
 fi
 if [ ! -x "$APKSIGNER" ]; then
   echo "::error::apksigner not found or not executable: '$APKSIGNER'"

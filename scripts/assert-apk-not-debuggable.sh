@@ -41,7 +41,12 @@ if [ -z "$SDK" ]; then
   echo "::error::ANDROID_HOME is not set; cannot locate aapt to read the APK manifest."
   exit 2
 fi
-AAPT="$(ls -d "$SDK"/build-tools/*/ 2>/dev/null | sort -V | tail -1)aapt"
+AAPT_DIR="$(ls -d "$SDK"/build-tools/*/ 2>/dev/null | sort -V | tail -1 || true)"
+if [ -z "$AAPT_DIR" ]; then
+  echo "::error::no build-tools under '$SDK/build-tools' — ANDROID_HOME points somewhere without an aapt."
+  exit 2
+fi
+AAPT="${AAPT_DIR}aapt"
 if [ ! -x "$AAPT" ]; then
   echo "::error::no aapt found under $SDK/build-tools."
   exit 2
@@ -69,4 +74,4 @@ if printf '%s\n' "$BADGING" | grep -q '^application-debuggable'; then
   echo "::error::release APK $APK is debuggable — a debug build was packaged as a release asset, and its logcat carries the Authorization header."
   exit 1
 fi
-echo "release APK is not debuggable: $APK"
+echo "release APK is not debuggable: $APK (aapt parsed=ok debuggable=no pkg=$PKG)"

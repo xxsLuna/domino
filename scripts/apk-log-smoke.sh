@@ -29,15 +29,20 @@
 # It clears the log first and reads only what THIS run wrote, so a secret
 # left by an earlier run cannot fail it and a pass is earned by this build.
 #
+# Every run records its control state on stdout: control=detected (the
+# positive control tripped), control=inconclusive (it did not), or
+# control=absent (no --control given, pass unproven) — so a PASS in the log
+# always says how much it proved.
+#
 # Exit codes (masking and the control judgement are pinned by
-# scripts/gates-selftest.sh, which sources this file with
-# APK_LOG_SMOKE_LIB=1 and tests them without a device):
+# scripts/gates-selftest.sh against the reviewer's runner rows, which sources
+# this file with APK_LOG_SMOKE_LIB=1 and tests it without a device):
 #   0  release run clean: logcat carries no secret shape
 #   1  release run caught a secret shape, or the positive control did not
 #      trip (INCONCLUSIVE: a pass would prove nothing)
 #   2  usage/IO error: no apk argument, no adb, no device, a release apk
-#      that fails assert-apk-not-debuggable.sh, a control that is not
-#      debuggable
+#      REFUSED by the assert-apk-not-debuggable.sh precondition (before any
+#      install, whatever the gate's reason), a control that is not debuggable
 PKG="ui.domino.runtime"
 WAIT_SECONDS="${SMOKE_WAIT_SECONDS:-300}"
 
@@ -160,22 +165,24 @@ main() {
     local control_hits
     control_hits="$(watch_logcat "$control" "$noinst" "control" | scan_log)"
     if [ -z "$control_hits" ]; then
-      echo "INCONCLUSIVE: the positive control did not trip — the debug apk's log carried no secret shape, so a clean release run would prove nothing. Did the turn really finish within ${WAIT_SECONDS}s (SMOKE_WAIT_SECONDS)?"
+      echo "control=inconclusive — the positive control did not trip; the debug apk's log carried no secret shape, so a clean release run would prove nothing. Did the turn really finish within ${WAIT_SECONDS}s (SMOKE_WAIT_SECONDS)?"
       exit 1
     fi
-    echo "Control tripped as expected — this path catches secrets (caught, redacted):"
+    echo "control=detected — this path catches secrets (caught, redacted):"
     printf '%s\n' "$control_hits" | redact_report
   else
     echo "::warning::no --control debug apk given: a PASS is unproven unless this same check has tripped on a debug build before."
+    echo "control=absent (pass unproven)"
   fi
 
-  # Release run precondition: only a non-debuggable APK may be cleared, and
-  # the gate's own exit code (1 debuggable, 2 not-an-apk) is the refusal.
+  # Release run precondition: refuse a non-release apk BEFORE installing,
+  # whatever the gate's reason (1 debuggable, 2 not-an-apk) — a refused
+  # run is a usage error on the caller's side, so it is always exit 2.
   local gate_code=0
   bash "$SELF_DIR/assert-apk-not-debuggable.sh" "$apk" || gate_code=$?
   if [ "$gate_code" != "0" ]; then
     echo "::error::release run refused: $apk is not a clean release APK (assert-apk-not-debuggable.sh exited $gate_code; see its output above)."
-    exit "$gate_code"
+    exit 2
   fi
 
   local hits
