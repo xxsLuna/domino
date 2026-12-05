@@ -569,6 +569,13 @@ export function Runtime({
   const gapWarnedRef = useRef(new Set<string>())
   /** Top gauge fill 0–100; null hides it (fades out after a completed turn). */
   const [progress, setProgress] = useState<number | null>(null)
+  /**
+   * render_ui arguments streamed so far, shown as a growing "receiving" pill.
+   * A partial stream that is not a renderable spec yet must still visibly
+   * progress: the byte count (and the cells the parse already holds) is the
+   * progress signal for as long as the screen cannot be drawn.
+   */
+  const [streamed, setStreamed] = useState<{ chars: number; nodes: number } | null>(null)
 
   const session = sessionRef.current
 
@@ -675,6 +682,7 @@ export function Runtime({
     progressStart.current = Date.now()
     progressChars.current = 0
     setProgress(0)
+    setStreamed(null)
     progressTimer.current = window.setInterval(() => {
       setProgress(
         renderProgress({
@@ -692,6 +700,7 @@ export function Runtime({
       window.clearInterval(progressTimer.current)
       progressTimer.current = null
     }
+    setStreamed(null)
     setProgress(100)
     progressFade.current = window.setTimeout(() => {
       progressFade.current = null
@@ -709,6 +718,7 @@ export function Runtime({
       window.clearTimeout(progressFade.current)
       progressFade.current = null
     }
+    setStreamed(null)
     setProgress(null)
   }, [])
 
@@ -1939,6 +1949,7 @@ export function Runtime({
               break
             case 'progress':
               progressChars.current = update.chars
+              setStreamed({ chars: update.chars, nodes: update.nodes })
               break
             case 'usage': {
               // The engine reports the TURN's running totals (every pass
@@ -5023,6 +5034,18 @@ export function Runtime({
     else if (key === 'home') onHome()
   }
 
+  /**
+   * Live streaming line for the status slot: while render_ui arguments arrive
+   * there is always measurable progress — the bytes so far, plus the cells the
+   * partial parse already holds — even when the spec cannot be drawn yet.
+   * A partial stream that will not parse must never leave the screen silent.
+   */
+  const receiving = streamed
+    ? streamed.nodes > 0
+      ? t('rt.receivingNodes', { size: fmtSize(streamed.chars), blocks: streamed.nodes })
+      : t('rt.receiving', { size: fmtSize(streamed.chars) })
+    : ''
+
   return (
     <div
       className="runtime"
@@ -5114,7 +5137,9 @@ export function Runtime({
                 aria-live="polite"
               >
                 <Spinner size="sm" />
-                <span className="status-text hide-phone">{status || t('rt.generating')}</span>
+                <span className="status-text hide-phone">
+                  {receiving || status || t('rt.generating')}
+                </span>
               </span>
               {/* Stop this turn — where the turn's own state already sits.
                   Specific accessible name, subdued danger look: it must not
@@ -5204,7 +5229,7 @@ export function Runtime({
         <div className="turn-status phone-only">
           <span className="flex items-center gap-2" role="status" aria-live="polite">
             <Spinner size="sm" />
-            <span>{status || t('rt.generating')}</span>
+            <span>{receiving || status || t('rt.generating')}</span>
           </span>
           <Button
             size="sm"
@@ -5949,6 +5974,10 @@ const HISTORY_KIND_LABEL: Record<HistoryKind, string> = {
 
 /** Compact token counts for chips ("1.2k"). */
 const fmtTokens = (n: number): string => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n))
+/** Human size for streamed argument volume (JS chars; CJK weighs more on the
+ *  wire, so the label reports the count the runtime actually received). */
+const fmtSize = (chars: number): string =>
+  chars < 1024 ? `${chars} B` : `${(chars / 1024).toFixed(1)} KB`
 
 function BarButton({
   label,

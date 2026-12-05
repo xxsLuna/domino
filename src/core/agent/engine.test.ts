@@ -931,6 +931,60 @@ describe('progressive preview under sparse chunks', () => {
     expect(finals(updates)).toHaveLength(1)
   })
 
+  it('progress keeps counting bytes and closed cells even before a preview is possible', async () => {
+    // The first bursts of a model-ordered spec are pure prefix: pages has no
+    // closed page object yet, so nothing can be drawn. The progress update
+    // still has to count what arrived (bytes, and cells the parse can show) —
+    // an unparsed stream must never look like a dead screen.
+    const updates = await sparseRun(20)
+    const progress = updates.filter((u) => u.type === 'progress')
+    expect(progress.length).toBeGreaterThanOrEqual(5)
+    let lastChars = 0
+    for (const p of progress) {
+      if (p.type !== 'progress') continue
+      expect(p.chars).toBeGreaterThan(lastChars)
+      lastChars = p.chars
+    }
+    // The whole stream was counted, cell by cell, while it arrived.
+    expect(lastChars).toBe(sparseArgs.length)
+    expect(progress[progress.length - 1]).toMatchObject({ nodes: 10 })
+  })
+
+  it('progress fires even when the argument prefix never parses', async () => {
+    // A provider that flushes one mid-object chunk first hands the engine a
+    // prefix with no recoverable structure at all; bytes must still stream up.
+    const real = Date.now
+    let now = 0
+    Date.now = () => (now += 2_000)
+    try {
+      const adapter: LLMAdapter = {
+        async *chat(): AsyncIterable<StreamDelta> {
+          yield { type: 'tool_call_start', id: 'c1', name: 'render_ui' }
+          yield { type: 'tool_call_args', id: 'c1', argsDelta: '{"spec":{"page' }
+          yield { type: 'tool_call_args', id: 'c1', argsDelta: 's":[{"lay' }
+          yield { type: 'tool_call_end', id: 'c1' }
+          yield { type: 'done' }
+        }
+      }
+      const updates = await collect(
+        runAgentTurn({
+          adapter,
+          system: 's',
+          history: [{ role: 'user', content: 'go' }],
+          api: API
+        })
+      )
+      const progress = updates.filter((u) => u.type === 'progress')
+      // The stream is salvage-incomplete, so the engine may ask for more —
+      // the guarantee is only that bytes streamed up while nothing parsed.
+      expect(progress.length).toBeGreaterThanOrEqual(2)
+      expect(progress[0]).toEqual({ type: 'progress', chars: 14, nodes: 0 })
+      expect(progress[1]).toMatchObject({ chars: 23, nodes: 0 })
+    } finally {
+      Date.now = real
+    }
+  })
+
   it('the final screen is identical whether the args streamed or arrived whole', async () => {
     const streamed = await sparseRun(11)
     const history: ChatMessage[] = [{ role: 'user', content: 'go' }]

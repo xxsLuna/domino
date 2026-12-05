@@ -61,8 +61,13 @@ export type AgentUpdate =
   | { type: 'navigated'; page: string; calledApi: boolean }
   /** A write is about to be sent (yielded before awaiting it). */
   | { type: 'api_call'; method: string; path: string }
-  /** Streaming render_ui argument size — drives the top rendering gauge. */
-  | { type: 'progress'; chars: number }
+  /**
+   * Streaming render_ui argument size — drives the top rendering gauge and
+   * the growing "receiving" pill. `nodes` counts the cells the partial parse
+   * already holds: arguments that are not a renderable spec yet still show
+   * what has actually arrived.
+   */
+  | { type: 'progress'; chars: number; nodes: number }
   /**
    * Token accounting: the TURN's cumulative totals so far, summed across every
    * pass (each pass is a separate provider response with its own usage).
@@ -352,24 +357,38 @@ export async function* runAgentTurn(opts: AgentTurnOptions): AsyncGenerator<Agen
                 } else {
                   tc.args += delta.argsDelta
                   const now = Date.now()
-                  if (tc.name === 'render_ui' && now - lastProgressAt >= PROGRESS_INTERVAL_MS) {
-                    lastProgressAt = now
-                    yield { type: 'progress', chars: tc.args.length }
-                  }
-                  if (tc.name === 'render_ui' && now - lastPreviewAt >= PREVIEW_INTERVAL_MS) {
+                  const wantProgress =
+                    tc.name === 'render_ui' && now - lastProgressAt >= PROGRESS_INTERVAL_MS
+                  const wantPreview =
+                    tc.name === 'render_ui' && now - lastPreviewAt >= PREVIEW_INTERVAL_MS
+                  if (wantProgress || wantPreview) {
                     const partial = extractPartialSpec(tc.args)
-                    // A half-streamed spec is rarely strict-valid: models write
-                    // keys in their own order, and the page id (or even `page`)
-                    // often arrives only near the end — a large sparse chunk
-                    // would then preview nothing at all and the page would
-                    // appear in one swap. Validate the draft too: every node it
-                    // contains is complete, only the page id may be borrowed
-                    // (see tryValidateUiSpecDraft). The FINAL screen stays
-                    // strict, so the finished render is untouched.
-                    const spec = partial ? tryValidatePreview(partial) : null
-                    if (spec) {
-                      lastPreviewAt = now
-                      yield { type: 'spec', spec, final: false }
+                    if (wantProgress) {
+                      lastProgressAt = now
+                      // The byte count is the always-available progress signal;
+                      // the cell count reflects whatever the partial parse can
+                      // already show. An argument stream that yields no spec
+                      // for tens of seconds must never look like a hang.
+                      yield {
+                        type: 'progress',
+                        chars: tc.args.length,
+                        nodes: countClosedNodes(partial)
+                      }
+                    }
+                    if (wantPreview) {
+                      // A half-streamed spec is rarely strict-valid: models write
+                      // keys in their own order, and the page id (or even `page`)
+                      // often arrives only near the end — a large sparse chunk
+                      // would then preview nothing at all and the page would
+                      // appear in one swap. Validate the draft too: every node it
+                      // contains is complete, only the page id may be borrowed
+                      // (see tryValidateUiSpecDraft). The FINAL screen stays
+                      // strict, so the finished render is untouched.
+                      const spec = partial ? tryValidatePreview(partial) : null
+                      if (spec) {
+                        lastPreviewAt = now
+                        yield { type: 'spec', spec, final: false }
+                      }
                     }
                   }
                 }
@@ -862,6 +881,27 @@ export function specRepairNotes(raw: unknown, spec: UiSpec): string[] {
 function tryValidateUiSpec(input: unknown): UiSpec | null {
   const spec = validate(input)
   return spec && withRegistryNames(spec)
+}
+
+/**
+ * Grid cells the mid-stream arguments already contain, whole (top-level per
+ * page). The partial parse is not yet a renderable spec, but its cell count
+ * is a parseable field worth showing while the stream continues.
+ */
+function countClosedNodes(partial: unknown): number {
+  if (!partial || typeof partial !== 'object') return 0
+  const pages = (partial as { pages?: unknown }).pages
+  if (!Array.isArray(pages)) return 0
+  let n = 0
+  for (const p of pages) {
+    const layout = (p as { layout?: unknown } | null)?.layout
+    if (!Array.isArray(layout)) continue
+    for (const node of layout) {
+      if (node && typeof node === 'object' && typeof (node as { name?: unknown }).name === 'string')
+        n++
+    }
+  }
+  return n
 }
 
 /**

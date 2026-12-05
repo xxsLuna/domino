@@ -18,7 +18,12 @@ interface Sample {
   len: number
   nodes: number
   gauge: boolean
+  /** The live status line — carries the growing received-size while args stream. */
+  status: string
 }
+
+/** The status slot: app-bar line on wide screens, floating pill on phones. */
+const STATUS_SELS = ['.status-text', '.turn-status']
 
 test.describe('sparse-chunk streaming preview', () => {
   test.beforeEach(async ({ page }) => {
@@ -44,7 +49,14 @@ test.describe('sparse-chunk streaming preview', () => {
     await page.getByLabel('Password').fill('wrongpw1')
     await page.getByRole('button', { name: 'Sign in' }).click()
 
-    const samples: Sample[] = await page.evaluate(async () => {
+    const samples: Sample[] = await page.evaluate(async (selKeys: string[]) => {
+      const readStatus = (): string => {
+        for (const sel of selKeys) {
+          const txt = document.querySelector(sel)?.textContent ?? ''
+          if (txt.trim()) return txt.trim()
+        }
+        return ''
+      }
       const rows: Sample[] = []
       const t0 = performance.now()
       await new Promise<void>((resolve) => {
@@ -61,7 +73,8 @@ test.describe('sparse-chunk streaming preview', () => {
             // Cells that are real content, not skeleton placeholders.
             nodes: document.querySelectorAll('[data-node]:not([data-skeleton] [data-node])')
               .length,
-            gauge
+            gauge,
+            status: readStatus()
           })
           if ((sawGauge && !gauge) || performance.now() - t0 > 55_000) {
             clearInterval(id)
@@ -70,7 +83,7 @@ test.describe('sparse-chunk streaming preview', () => {
         }, 150)
       })
       return rows
-    })
+    }, STATUS_SELS)
 
     const during = samples.filter((s) => s.gauge)
     expect(during.length).toBeGreaterThan(10)
@@ -89,6 +102,18 @@ test.describe('sparse-chunk streaming preview', () => {
     expect(steps).toBeGreaterThanOrEqual(2)
     // (3) And real cells landed (not only text), well before the end.
     expect(Math.max(...during.map((s) => s.nodes))).toBeGreaterThanOrEqual(3)
+    // (4) The received-size line ("받는 중 · 12.4 KB") stood in the status slot
+    // and grew across the gap where the phone showed a frozen screen — proof
+    // that even unparseable bursts move something on screen.
+    const recv = during.filter((s) => s.status.startsWith('받는 중'))
+    expect(new Set(recv.map((s) => s.status)).size).toBeGreaterThanOrEqual(3)
+    // It appeared at the very start of the turn: the mock delivers the first
+    // burst immediately, so the byte line shows in the same tick as the
+    // first cells could be drawn — never after the page had already grown.
+    const firstRecv = during.findIndex((s) => s.status.startsWith('받는 중'))
+    const firstCells = during.findIndex((s) => s.nodes > during[0].nodes + 1)
+    expect(firstRecv).toBeGreaterThanOrEqual(0)
+    expect(firstRecv).toBeLessThanOrEqual(firstCells)
 
     // The finished page is the whole thing: the inflated table landed.
     await expect(page.getByRole('heading', { name: 'Dashboard', exact: true })).toBeVisible({
@@ -97,6 +122,47 @@ test.describe('sparse-chunk streaming preview', () => {
     await expect(page.getByText('Lead 199')).toBeVisible({ timeout: 20_000 })
     await expect(page.locator('.render-gauge')).toHaveCount(0, { timeout: 20_000 })
     // Background page builds settle before the test ends.
+    await waitForQuietStats(request)
+  })
+
+  test('the dense mock stream shows the same growing received-size line', async ({ page, request }) => {
+    test.setTimeout(90_000)
+    await openExample(page)
+    await page.getByLabel('Email').fill('user@mail.com')
+    await page.getByLabel('Password').fill('wrongpw1')
+    // Collect status-line values from the browser while the login turn streams
+    // the usual way: 90-char chunks, 120 ms apart. The byte line must tick up
+    // more than once before the screen lands — both densities show progress.
+    const collecting = page.evaluate(
+      async (selKeys: string[]) =>
+        new Promise<string[]>((resolve) => {
+          const hits = new Set<string>()
+          const t0 = performance.now()
+          const id = setInterval(() => {
+            for (const sel of selKeys) {
+              const txt = document.querySelector(sel)?.textContent?.trim() ?? ''
+              if (txt.startsWith('받는 중')) hits.add(txt)
+            }
+            const gauge = document.querySelector('.render-gauge')
+            if ((hits.size > 0 && !gauge) || performance.now() - t0 > 40_000) {
+              clearInterval(id)
+              resolve([...hits])
+            }
+          }, 60)
+        }),
+      STATUS_SELS
+    )
+    await page.getByRole('button', { name: 'Sign in' }).click()
+    const lines = await collecting
+    expect(lines.length).toBeGreaterThanOrEqual(2)
+    // The first chunk (90 chars) has no closed cell yet: that line is pure
+    // bytes — the fallback that must exist while nothing can be parsed.
+    expect(lines.some((l) => !l.includes('블록'))).toBe(true)
+    await expect(page.getByRole('heading', { name: 'Dashboard', exact: true })).toBeVisible({
+      timeout: 60_000
+    })
+    // Let this login turn's background page builds settle, so their llm calls
+    // do not leak into a later test's stats delta.
     await waitForQuietStats(request)
   })
 })

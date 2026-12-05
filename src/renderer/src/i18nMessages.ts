@@ -323,6 +323,8 @@ const ko = {
   'rt.tokenWarnBody':
     '이번 세션에서 {n} 토큰을 사용했습니다 — 예산을 확인하세요. (설정에서 임계값 조정)',
   'rt.gauge': '렌더링 진행률',
+  'rt.receiving': '받는 중 · {size}',
+  'rt.receivingNodes': '받는 중 · {size} · {blocks}개 블록',
   'rt.loginFail': '로그인 요청 실패: {msg}',
   'rt.loginBadEndpoint': '로그인 엔드포인트를 확인할 수 없습니다 ([api] base_url을 확인해 주세요)',
   'rt.loginBusy': '로그인 중…',
@@ -713,6 +715,8 @@ const en: Record<MessageKey, string> = {
   'rt.tokenWarnBody':
     'This session has used {n} tokens — check your budget. (Adjust the threshold in Settings.)',
   'rt.gauge': 'Rendering progress',
+  'rt.receiving': 'Receiving · {size}',
+  'rt.receivingNodes': 'Receiving · {size} · {blocks} blocks',
   'rt.loginFail': 'Login request failed: {msg}',
   'rt.loginBadEndpoint': 'Could not resolve the login endpoint (check [api] base_url)',
   'rt.loginBusy': 'Signing in…',
@@ -1086,6 +1090,8 @@ const zh: Record<MessageKey, string> = {
   'rt.langChange': '转换',
   'rt.tokenWarnBody': '本会话已使用 {n} 令牌 — 请确认预算。（可在设置中调整阈值。）',
   'rt.gauge': '渲染进度',
+  'rt.receiving': '接收中 · {size}',
+  'rt.receivingNodes': '接收中 · {size} · {blocks} 个区块',
   'rt.loginFail': '登录请求失败：{msg}',
   'rt.loginBadEndpoint': '无法解析登录端点（请检查 [api] base_url）',
   'rt.loginBusy': '登录中…',
@@ -1462,6 +1468,8 @@ const ja: Record<MessageKey, string> = {
   'rt.tokenWarnBody':
     'このセッションで {n} トークンを使用しました — 予算を確認してください。（しきい値は設定で変更できます。）',
   'rt.gauge': 'レンダリング進捗',
+  'rt.receiving': '受信中 · {size}',
+  'rt.receivingNodes': '受信中 · {size} · {blocks} ブロック',
   'rt.loginFail': 'ログインリクエストに失敗しました：{msg}',
   'rt.loginBadEndpoint':
     'ログインエンドポイントを解決できません（[api] base_url を確認してください）',
@@ -1851,6 +1859,8 @@ const ru: Record<MessageKey, string> = {
   'rt.tokenWarnBody':
     'В этом сеансе использовано {n} токенов — проверьте бюджет. (Порог меняется в настройках.)',
   'rt.gauge': 'Прогресс отрисовки',
+  'rt.receiving': 'Получение · {size}',
+  'rt.receivingNodes': 'Получение · {size} · блоков: {blocks}',
   'rt.loginFail': 'Ошибка запроса входа: {msg}',
   'rt.loginBadEndpoint': 'Не удалось определить адрес входа (проверьте [api] base_url)',
   'rt.loginBusy': 'Вход…',
