@@ -13,14 +13,23 @@
 # android:debuggable is set. The release merged manifest carries no such
 # attribute (verified against app-release.apk), so its absence is the pass.
 #
-# Usage: scripts/assert-apk-not-debuggable.sh <apk>
+# Fail-closed: a file that is not an APK makes `aapt dump badging` fail, and
+# a grep over that empty output finds no `application-debuggable` — the old
+# check then "passed" on garbage. So the aapt exit status and the `package:`
+# line are checked first as the proof the file is an APK at all, and the
+# declared package must be the expected one (default ui.domino.runtime) so a
+# wrong-but-valid APK is caught too. Only then is the debuggable flag read.
+#
+# Usage: scripts/assert-apk-not-debuggable.sh <apk> [expected-package]
+#        expected-package defaults to ui.domino.runtime
 # Passes with:  "release APK is not debuggable" and exit 0
-# Fails with:   a ::error line and exit 1 (or a usage/IO error)
+# Fails with:   a ::error line and exit 1 (or a usage/IO error exit 2)
 set -euo pipefail
 
 APK="${1:-}"
+EXPECTED_PACKAGE="${2:-ui.domino.runtime}"
 if [ -z "$APK" ] || [ ! -f "$APK" ]; then
-  echo "::error::usage: assert-apk-not-debuggable.sh <apk> (file not found: '$APK')"
+  echo "::error::usage: assert-apk-not-debuggable.sh <apk> [expected-package] (file not found: '$APK')"
   exit 2
 fi
 
@@ -35,7 +44,25 @@ if [ ! -x "$AAPT" ]; then
   exit 2
 fi
 
-if "$AAPT" dump badging "$APK" 2>/dev/null | grep -q '^application-debuggable'; then
+# Proof of "this is an APK": aapt must succeed, and its badging output must
+# carry the `package:` line a real manifest always produces. Either missing
+# is a hard fail — a vacuous "not debuggable" on a non-APK proves nothing.
+if ! BADGING="$("$AAPT" dump badging "$APK" 2>&1)"; then
+  echo "$BADGING"
+  echo "::error::aapt dump badging failed on $APK — not an APK (or unreadable), so it cannot be cleared as a release build."
+  exit 1
+fi
+PKG="$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)"
+if [ -z "$PKG" ]; then
+  echo "::error::aapt badging output for $APK has no package: line — not an APK, so it cannot be cleared as a release build."
+  exit 1
+fi
+if [ "$PKG" != "$EXPECTED_PACKAGE" ]; then
+  echo "::error::APK $APK declares package '$PKG', expected '$EXPECTED_PACKAGE' — wrong file reached the release gate."
+  exit 1
+fi
+
+if printf '%s\n' "$BADGING" | grep -q '^application-debuggable'; then
   echo "::error::release APK $APK is debuggable — a debug build was packaged as a release asset, and its logcat carries the Authorization header."
   exit 1
 fi
