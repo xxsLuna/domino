@@ -1169,6 +1169,18 @@
   min-width: 0;
 }
 
+/* The footer's long fallback label (ru) must wrap inside the dialog instead
+   of running past its right edge on a phone: the button groups may wrap, a
+   button never exceeds the footer, and its label may break between words. */
+.update-footer > div {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.update-footer .button {
+  max-width: 100%;
+  white-space: normal;
+}
+
 .update-progress {
   width: min(240px, 60%);
 }

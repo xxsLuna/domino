@@ -517,7 +517,7 @@ export const UpdateDialog = forwardRef<UpdateDialogHandle>(function UpdateDialog
               </ul>
             ) : null}
           </Modal.Body>
-          <Modal.Footer className="flex flex-wrap items-center justify-between gap-2">
+          <Modal.Footer className="update-footer flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               {notes.summary.length > 0 ? (
                 <Button size="sm" variant="ghost" onPress={() => setExpanded((v) => !v)}>

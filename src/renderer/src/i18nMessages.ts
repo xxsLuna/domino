@@ -1789,7 +1789,7 @@ const ru: Record<MessageKey, string> = {
   'up.viewAll': 'Показать всё',
   'up.viewLess': 'Свернуть',
   'up.notesFull': 'Полные примечания к релизу',
-  'up.openReleases': 'Открыть релиз на GitHub (без проверки целостности)',
+  'up.openReleases': 'Открыть страницу релизов GitHub',
   'up.infoTitle': 'Информация',
   'up.versionRow': 'Версия',
   'up.updateRow': 'Обновление',
