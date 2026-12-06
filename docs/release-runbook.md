@@ -58,6 +58,16 @@ machine, not in CI):
 
 - A version-bump PR is not merged without the director's approval.
 - Nothing is published before the release-candidate checklist is complete.
+- **Do not bump Electron to 46 before electron/electron#55760 is fixed.**
+  46 removes the synchronous `safeStorage` API, and on KDE the async provider
+  still reads a different wallet entry than a sync-based build wrote: the one
+  sync call in `main.ts` (marked in place) is what rescues those installs'
+  stored keys. When the issue is fixed, delete that fallback block with the
+  bump; the store keeps the pre-async backup file (`secure-store.pre-async.json`)
+  until a run proves the replacement reads.
+- The KDE migration path has unit-mock coverage only (no KDE/kwallet6 CI
+  machine): the real-device check belongs on the release-candidate checklist
+  below whenever a Linux desktop build ships.
 
 ## Why a draft can't reach users (evidence)
 

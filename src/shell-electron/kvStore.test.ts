@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -36,7 +37,10 @@ const cipher: Cipher = {
 /** An OS with no usable keyring: the store must refuse to write secrets. */
 const noCipher: Cipher = {
   available: async () => false,
-  encrypt: async (v) => enc(v),
+  // like the real module without a keyring: encryption itself cannot run
+  encrypt: async () => {
+    throw new Error('no keyring on this machine')
+  },
   decrypt: async () => {
     throw new Error('no keyring on this machine')
   }
@@ -361,7 +365,8 @@ describe('KvStore', () => {
       const kv = openNoCipher()
       await kv.set('domino:llm-config', '{"apiKey":"sk-1"}')
       await kv.flush()
-      expect(kv.dirty).toBe(false)
+      // The save waits on the cipher; a save that exists nowhere else is dirty.
+      expect(kv.dirty).toBe(true)
       // Nothing persisted at all — no secure file, so no readable key either.
       await expect(readFile(join(dir, 'secure-store.json'), 'utf-8')).rejects.toThrow()
       // The rest of the session still gets the key (every later read, the
@@ -383,38 +388,44 @@ describe('KvStore', () => {
       expect(await kv.get('domino:llm-config')).toBeNull()
     })
 
-    it('a secret set without a cipher drops the older stored copy of that key', async () => {
-      const state = { available: true }
-      // A keyring that goes away mid-session: the store may still believe the
-      // cached probe, but every cipher call then fails, and that is what the
-      // store acts on — nothing is written, and the save is kept in memory.
-      const toggle: Cipher = {
-        ...cipher,
-        available: async () => state.available,
+    it('a save while the keyring is locked keeps the stored copy and lands when it returns', async () => {
+      const state = { locked: false }
+      // A keyring that locks mid-session: availability still answers true, but
+      // every cipher call rejects "temporarily". The save must not DELETE the
+      // stored ciphertext — a busy keyring may fake any async flip.
+      const flaky: Cipher = {
+        available: async () => true,
         encrypt: async (v) => {
-          if (!state.available) throw new TransientCipherError('the keyring is locked')
+          if (state.locked) throw new TransientCipherError('temporarily unavailable')
           return enc(v)
         },
         decrypt: async (s) => {
-          if (!state.available) throw new TransientCipherError('the keyring is locked')
+          if (state.locked) throw new TransientCipherError('temporarily unavailable')
           return { plain: dec(s), reEncrypt: false }
         }
       }
+      const secure = join(dir, 'secure-store.json')
       const errors: string[] = []
-      const kv = new KvStore({ dir, cipher: toggle, debounceMs: 5, onError: (k) => errors.push(k) })
+      const kv = new KvStore({ dir, cipher: flaky, debounceMs: 5, onError: (k) => errors.push(k) })
       await kv.set('domino:llm-config', '{"apiKey":"old"}')
       await kv.flush()
-      state.available = false
+      const before = await readFile(secure)
+      state.locked = true
       await kv.set('domino:llm-config', '{"apiKey":"new"}')
       await kv.flush()
-      expect(await kv.get('domino:llm-config')).toBe('{"apiKey":"new"}')
+      expect(await kv.get('domino:llm-config')).toBe('{"apiKey":"new"}') // session memory serves
       expect(errors).toContain('domino:llm-config') // the refused save is reported
-      // The stale ciphertext left on disk would otherwise pose as the key
-      // again on the next start.
-      const secure = JSON.parse(await readFile(join(dir, 'secure-store.json'), 'utf-8')) as object
-      expect(Object.keys(secure)).toEqual([])
-      state.available = true
-      expect(await open().get('domino:llm-config')).toBeNull()
+      expect(await readFile(secure)).toEqual(before) // no delete branch ran
+      expect(await kv.keyStatus()).toMatchObject({
+        temporarilyLocked: true,
+        undecryptableKeys: []
+      })
+      // flush() retries the encryption once the lock is gone: no restart and
+      // no re-typing, and the pending save clears.
+      state.locked = false
+      await kv.flush()
+      expect(kv.dirty).toBe(false)
+      expect(await open().get('domino:llm-config')).toBe('{"apiKey":"new"}')
     })
 
     it('a legacy plain: secret keeps working, is reported, and is never rewritten', async () => {
@@ -661,9 +672,125 @@ describe('KvStore', () => {
       expect((await kv.keyStatus()).undecryptableKeys).toEqual([])
       const stored = JSON.parse(await readFile(secure, 'utf-8')) as Record<string, string>
       expect(stored['domino:llm-config']).toBe(enc('wallet-old')) // on the async key now
+      // The original bytes wait in the pre-async backup until a LATER run
+      // proves the replacement reads (a half-migrated wallet stays recoverable).
+      expect(JSON.parse(await readFile(join(dir, 'secure-store.pre-async.json'), 'utf-8'))).toEqual(
+        { 'domino:llm-config': oldBytes }
+      )
       const reopened = new KvStore({ dir, cipher: migrated, debounceMs: 5 })
       expect(await reopened.get('domino:llm-config')).toBe('wallet-old')
       expect(legacyCalls).toBe(1) // idempotent: the rescue ran exactly once
+      // This run read the replacement, so the backup has nothing left to keep.
+      await expect(readFile(join(dir, 'secure-store.pre-async.json'), 'utf-8')).rejects.toThrow()
+    })
+
+    it('a failed decrypt leaves the secure file byte-identical, hash before and after', async () => {
+      const dead: Cipher = {
+        available: async () => true,
+        encrypt: async (v) => enc(v),
+        decrypt: async () => {
+          throw new Error('Error while decrypting the ciphertext provided to safeStorage')
+        }
+      }
+      const secure = join(dir, 'secure-store.json')
+      const body = JSON.stringify({
+        'domino:llm-config': 'bW92ZWQtYm95b25kLWtleQ==',
+        'domino:token:A|': 'dG9rZW4tb3V0LW9mLXBsYWNl'
+      })
+      await writeFile(secure, body)
+      const hash = (): Promise<string> =>
+        readFile(secure).then((b) => createHash('sha256').update(b).digest('hex'))
+      const before = await hash()
+      const kv = new KvStore({ dir, cipher: dead, debounceMs: 5 })
+      expect(await kv.get('domino:llm-config')).toBeNull()
+      expect(await kv.get('domino:token:A|')).toBeNull()
+      await kv.flush()
+      expect(await hash()).toBe(before) // a failed read alone never rewrites the file
+      expect((await kv.keyStatus()).undecryptableKeys.sort()).toEqual([
+        'domino:llm-config',
+        'domino:token:A|'
+      ])
+    })
+
+    it('removing a secret this session could not read defers until a read can delete it', async () => {
+      const secure = join(dir, 'secure-store.json')
+      const stored = 'bW92ZWQtYm95b25kLWtleQ=='
+      await writeFile(secure, JSON.stringify({ 'domino:token:A|': stored }))
+      const state = { broken: true }
+      const moody: Cipher = {
+        available: async () => true,
+        encrypt: async (v) => enc(v),
+        decrypt: async (s) => {
+          if (state.broken) throw new Error('Error while decrypting the ciphertext')
+          return { plain: Buffer.from(s, 'base64').toString(), reEncrypt: false }
+        }
+      }
+      const kv = new KvStore({ dir, cipher: moody, debounceMs: 5 })
+      expect(await kv.get('domino:token:A|')).toBeNull() // classified unreadable first
+      await kv.remove('domino:token:A|')
+      expect(await kv.get('domino:token:A|')).toBeNull() // served as gone in-session
+      await kv.flush()
+      // The user's delete is real, but the cipher's failure is not a licence
+      // to destroy bytes: the entry rides on until a read can open (and drop) it.
+      expect(JSON.parse(await readFile(secure, 'utf-8'))).toEqual({ 'domino:token:A|': stored })
+      expect((await kv.keyStatus()).undecryptableKeys).toEqual(['domino:token:A|'])
+      state.broken = false
+      expect(await kv.get('domino:token:A|')).toBeNull() // the deferred removal applies
+      await kv.flush()
+      expect(JSON.parse(await readFile(secure, 'utf-8'))).toEqual({})
+      expect(await open().get('domino:token:A|')).toBeNull()
+    })
+
+    it('removing an unreadable bulk value keeps its file too', async () => {
+      const key = 'domino:view:A|::auth:false'
+      const file = join(dir, 'kv', bulkFileName(key))
+      await mkdir(join(dir, 'kv'), { recursive: true })
+      await writeFile(file, JSON.stringify({ k: key, e: 'bW92ZWQtYm95b25kLWtleQ==' }))
+      const dead: Cipher = {
+        available: async () => true,
+        encrypt: async (v) => enc(v),
+        decrypt: async () => {
+          throw new Error('Error while decrypting the ciphertext')
+        }
+      }
+      const kv = new KvStore({ dir, cipher: dead, debounceMs: 5 })
+      await kv.remove(key) // removal reads first to know what it deletes; it cannot read → defer
+      expect(await kv.get(key)).toBeNull()
+      expect(kv.bulkStats().diskKeys).toBe(1) // the file survives the removal attempt
+      const body = JSON.parse(await readFile(file, 'utf-8')) as { e?: string }
+      expect(typeof body.e).toBe('string') // ciphertext intact
+    })
+
+    it('does not trust a rescued value whose re-encrypted copy will not open', async () => {
+      // The KDE rescue must round-trip: if the freshly async-encrypted copy
+      // cannot be decrypted back, the original stays and the key reports as
+      // unreadable — no backup, no swap, no silent trust in the new key.
+      const oldBytes = Buffer.from('sync:wallet-old').toString('base64')
+      const secure = join(dir, 'secure-store.json')
+      await writeFile(secure, JSON.stringify({ 'domino:llm-config': oldBytes }))
+      let legacyCalls = 0
+      const brokenKde: Cipher = {
+        available: async () => true,
+        encrypt: async (v) => enc(v),
+        decrypt: async () => {
+          // nothing opens through the async provider, not even its own write
+          throw new Error('Error while decrypting the ciphertext provided to safeStorage')
+        },
+        legacyDecrypt: async (s) => {
+          legacyCalls++
+          const text = Buffer.from(s, 'base64').toString()
+          return text.startsWith('sync:') ? text.slice(5) : null
+        }
+      }
+      const kv = new KvStore({ dir, cipher: brokenKde, debounceMs: 5 })
+      expect(await kv.get('domino:llm-config')).toBeNull()
+      expect(legacyCalls).toBe(1)
+      expect((await kv.keyStatus()).undecryptableKeys).toEqual(['domino:llm-config'])
+      await kv.flush()
+      expect(JSON.parse(await readFile(secure, 'utf-8'))).toEqual({
+        'domino:llm-config': oldBytes
+      }) // original untouched
+      await expect(readFile(join(dir, 'secure-store.pre-async.json'), 'utf-8')).rejects.toThrow()
     })
   })
 

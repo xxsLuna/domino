@@ -144,7 +144,11 @@ export const session = {
  */
 export const safeStorage = {
   isAsyncEncryptionAvailable: async (): Promise<boolean> => false,
-  encryptStringAsync: async (plainText: string): Promise<Buffer> => Buffer.from(plainText),
+  encryptStringAsync: async (plainText: string): Promise<Buffer> => {
+    // like the real module on a machine without any keyring: with no async
+    // availability, encryption itself cannot run
+    throw new Error(`safeStorage is unavailable on this system (wrote ${plainText.length}b)`)
+  },
   decryptStringAsync: async (): Promise<{ shouldReEncrypt: boolean; result: string }> => {
     throw new Error('no OS keychain in this test environment')
   },

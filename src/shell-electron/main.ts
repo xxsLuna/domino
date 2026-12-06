@@ -134,13 +134,18 @@ function kvBudgetFromEnv(): number | undefined {
 /**
  * Electron tells a locked or still-starting key provider apart from unreadable
  * bytes only through the rejection text ("… is temporarily unavailable. Please
- * try again."), and the difference decides whether the store may forget a
- * value: locked is retried, unreadable is kept and reported. So the text is
- * read exactly once, here, and handed on as a type.
+ * try again.", "safeStorage cannot be used before app is ready"), and the
+ * difference decides whether the store may forget a value: locked is retried,
+ * unreadable is kept and reported. So the text is read exactly once, here, and
+ * handed on as a type.
  */
 function asCipherFailure(err: unknown): unknown {
   const message = err instanceof Error ? err.message : String(err)
-  return message.includes('temporarily unavailable') ? new TransientCipherError(message) : err
+  const notYet =
+    message.includes('temporarily unavailable') ||
+    message.includes('before app is ready') ||
+    message.includes('unavailable on this system') // the probe flipped between asking and using
+  return notYet ? new TransientCipherError(message) : err
 }
 
 function createWindow(): void {
@@ -596,7 +601,12 @@ if (!gotLock) {
       },
       // KDE only: the async key provider reads `<app> Keys` while a
       // sync-based build wrote `Chromium Keys`, so on that backend an older
-      // build's bytes need one sync read to move onto the async key.
+      // build's bytes need one sync read to move onto the async key. The
+      // store verifies the re-encrypted copy and keeps the original bytes in
+      // `secure-store.pre-async.json` until a later run reads the replacement.
+      // REVIEWED GATE: this line is what keeps KDE installs from silently
+      // losing their secrets, so the Electron 46 bump is gated on
+      // electron/electron#55760 being fixed (46 removes the sync API).
       ...(kwalletNeedsMigration
         ? {
             legacyDecrypt: async (stored: string): Promise<string | null> => {
