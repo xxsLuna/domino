@@ -9,7 +9,17 @@
  * keep the single-row bar untouched (pinned here too, from the other side).
  */
 import { expect, test, type Page } from '@playwright/test'
-import { login, mockPost, openExample, seedMockLlm, stats, submitEdit, waitForQuietStats } from './helpers'
+import {
+  APP_DOMINO,
+  dismissConsent,
+  login,
+  mockPost,
+  openExample,
+  seedMockLlm,
+  stats,
+  submitEdit,
+  waitForQuietStats
+} from './helpers'
 
 interface Rect {
   x: number
@@ -62,6 +72,39 @@ const focusByTappingRightHalf = async (page: Page): Promise<boolean> => {
   expect(box).not.toBeNull()
   await page.mouse.click(box!.x + box!.width * 0.75, box!.y + box!.height / 2)
   return page.evaluate(() => document.activeElement === document.querySelector('.app-bar-edit input'))
+}
+
+/** `inputBlockers` that also accepts the composer's OWN wrapper answering a
+ *  probe band: in the empty state the composer is legitimately disabled
+ *  (there is no page to change yet) and a disabled input is transparent to
+ *  hit-testing, so its field wrapper takes the hit in its place. What may
+ *  never answer from inside the input's band is anything else — above all
+ *  row 1's action icons, the 0.7.0 overlap. */
+const composerBlockers = (page: Page): Promise<string[]> =>
+  page.evaluate(() => {
+    const el = document.querySelector('.app-bar-edit input')
+    if (!(el instanceof HTMLInputElement)) return ['no-input']
+    const r = el.getBoundingClientRect()
+    const out: string[] = []
+    for (let x = r.x + 8; x < r.right - 8; x += 40) {
+      const hit = document.elementFromPoint(x, r.y + r.height / 2)
+      if (hit !== el && !el.closest('.app-bar-edit')?.contains(hit))
+        out.push(`${Math.round(x)} -> ${String((hit as HTMLElement)?.className ?? hit?.tagName)}`)
+    }
+    return out
+  })
+
+/** The two-row bar's contract, measured the same way in every screen state:
+ *  the composer shares no pixel with the title, the crumb or the actions,
+ *  sits below the action row, and the bar draws at most two honest rows. */
+const expectStackedBarClear = async (page: Page, label: string): Promise<void> => {
+  const geo = await rects(page)
+  expect(geo.edit, label).not.toBeNull()
+  expect(overlap(geo.edit, geo.title), `${label}: composer over the title`).toBe(0)
+  expect(overlap(geo.edit, geo.pageName), `${label}: composer over the page crumb`).toBe(0)
+  expect(overlap(geo.edit, geo.actions), `${label}: composer over the actions`).toBe(0)
+  expect(geo.edit!.y).toBeGreaterThanOrEqual(geo.actions!.y + geo.actions!.h - 1)
+  expect(geo.bar!.h).toBeLessThanOrEqual(96)
 }
 
 test.describe('landscape 800x360: the stacked bar gives the composer its own row', () => {
@@ -130,6 +173,108 @@ test.describe('landscape 800x360: the stacked bar gives the composer its own row
     await expect(page.locator('[role="alert"]')).toHaveCount(0, { timeout: 20_000 })
   })
 })
+
+/* The 0.7.1 field report saw the overlap FIRST on a page that had not
+ * rendered yet — and the tests above only ever measured the finished
+ * dashboard. Stacking is a viewport contract, so it must hold in every
+ * screen state: the blank first render (nothing but the LoadingScreen
+ * under a stalled boot render), a turn mid-stream with the gauge up, and
+ * the failure banner standing. Measured 800x360 and 1200x540: every pair
+ * of rects intersects at 0 px² and the input's band answers only to the
+ * composer, empty, loading or failing. */
+for (const [width, height] of [
+  [800, 360],
+  [1200, 540]
+] as const) {
+  test.describe(`empty / loading / error ${width}x${height}: the stacked bar does not care what is on screen`, () => {
+    test.use({ viewport: { width, height } })
+    test.afterEach(async ({ request }) => {
+      await mockPost(request, 'mock-reset')
+    })
+
+    test('empty: a stalled first render leaves the bar stacked, and the composer wakes with the first page', async ({
+      page,
+      request
+    }) => {
+      await seedMockLlm(page)
+      // The boot render stalls (mock-hang): the app sits exactly as the
+      // report saw it — bar up, body blank (LoadingScreen), no page ever
+      // drawn, the action row at its widest (spinner + status + stop).
+      await mockPost(request, 'mock-hang', { calls: 1, scope: 'all' })
+      await page.goto('/')
+      await page.getByLabel('domino URL').fill(APP_DOMINO)
+      await page.getByRole('button', { name: '열기' }).click()
+      await dismissConsent(page)
+      await expect(page.locator('.app-bar')).toBeVisible()
+      await expect(page.locator('.render-gauge')).toBeVisible()
+      await expect(page.locator('[aria-busy="true"]')).toBeVisible()
+
+      await expectStackedBarClear(page, 'blank first render')
+      const geo = await rects(page)
+      expect(geo.pageName, 'a blank bar carries no page crumb').toBeNull()
+      expect(await composerBlockers(page), 'nothing covers the input in the blank state').toEqual([])
+      // With no page there is nothing to change: the composer is disabled,
+      // and a right-half tap must still be inert-to-the-composer — it may
+      // not fire an action (a tap that opened an icon was half of 0.7.0).
+      expect(await page.locator('.app-bar-edit input').isDisabled()).toBe(true)
+      const box = await page.locator('.app-bar-edit input').boundingBox()
+      expect(box).not.toBeNull()
+      await page.mouse.click(box!.x + box!.width * 0.75, box!.y + box!.height / 2)
+      expect(await page.getByRole('dialog').count(), 'the tap opened no dialog').toBe(0)
+      expect(await page.locator('[role="alert"]').count(), 'the tap raised no error').toBe(0)
+      expect(await page.locator('.card-grid').count(), 'the tap rendered no page').toBe(0)
+
+      // Let the first page through (the stalled call dies with the reload):
+      // once a page exists the same right-half tap places the caret.
+      await openExample(page)
+      expect(await focusByTappingRightHalf(page), 'the live composer focuses on a right-half tap').toBe(
+        true
+      )
+      expect(await composerBlockers(page)).toEqual([])
+      await expectStackedBarClear(page, 'first page up')
+    })
+
+    test('loading: mid-stream, with the gauge up and the stop button wide, the rows stay clear', async ({
+      page,
+      request
+    }) => {
+      await seedMockLlm(page)
+      await openExample(page)
+      await login(page)
+      await waitForQuietStats(request)
+      // A real edit turn stretched to a few seconds of visible streaming.
+      await mockPost(request, 'mock-sparse', { calls: 1, chunks: 40, gapMs: 150, rows: 8, pad: 0 })
+      await page.getByLabel('현재 화면 수정 요청').fill('wider cards')
+      await page.getByLabel('현재 화면 수정 요청').press('Enter')
+      await expect(page.locator('.render-gauge')).toBeVisible()
+      // The streaming state itself: spinner + status + stop make row 1 as
+      // wide as it ever gets — the exact row the centered box used to hit.
+      await expect(page.locator('.app-bar-actions .turn-cancel')).toBeVisible()
+
+      await expectStackedBarClear(page, 'mid-stream')
+      expect(await composerBlockers(page), 'the status line and stop never reach row 2').toEqual([])
+      expect(await focusByTappingRightHalf(page), 'a streaming bar does not steal the tap').toBe(true)
+      await expect(page.locator('.render-gauge')).toHaveCount(0, { timeout: 30_000 })
+    })
+
+    test('error: the failure banner changes nothing about the rows', async ({ page, request }) => {
+      await seedMockLlm(page)
+      await openExample(page)
+      await login(page)
+      await waitForQuietStats(request)
+      await mockPost(request, 'mock-fail', { status: 400, calls: 20, scope: 'live' })
+      await page.getByLabel('현재 화면 수정 요청').fill('wider cards')
+      await page.getByLabel('현재 화면 수정 요청').press('Enter')
+      await expect(page.locator('[role="alert"]')).toContainText('화면을 만들지 못했습니다', {
+        timeout: 25_000
+      })
+
+      await expectStackedBarClear(page, 'failure banner up')
+      expect(await composerBlockers(page), 'the banner leaves the input alone').toEqual([])
+      expect(await focusByTappingRightHalf(page), 'the banner does not steal the tap').toBe(true)
+    })
+  })
+}
 
 test.describe('android 2400x1080 (css 1200x540): stacked bar survives an IME resize', () => {
   const ANDROID_UA =
