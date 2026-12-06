@@ -5279,7 +5279,9 @@ export function Runtime({
           ) : null}
         </div>
         {/* Live "change this screen" composer: centered over the bar (opaque,
-            so it may ride over the title while focused). */}
+            so it may ride over the title while focused). On low viewports
+            CSS moves it to a second bar row of its own — never over the
+            title or under the actions (0.7.1 field report). */}
         <form
           className="app-bar-edit hide-phone"
           onSubmit={(e) => {
