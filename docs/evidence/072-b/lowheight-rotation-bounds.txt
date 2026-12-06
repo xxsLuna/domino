@@ -1,0 +1,71 @@
+# 0.7.2-B — 낮은 높이 / 회전 레이아웃 측정 (항목 83 + 85)
+
+측정일: 2026-12-06
+대상: `fix/072-lowheight-layout` (base `origin/main` = `433e012`)
+
+## 0. 수정 전 baseline — 증상 재현 여부
+
+- **항목 83 (1200×540 바디 스크롤)**: 0.7.1 base 를 Chromium(Android UA)에서
+  그대로 측정하면 dialog 448×460, body client 272 / scroll 917 로 **이미
+  스크롤된다**. 데스크톱 Chromium 에서는 재현되지 않았다.
+- **항목 85 (회전 후 이전 방향)**: 실기기 0.7.1 릴리스에서 `cmd window
+  user-rotation lock` 으로 portrait↔landscape 회전 시 `innerWidth/Height`,
+  `visualViewport`, CSS 미디어쿼리가 모두 새 방향으로 갱신되어 **재현되지
+  않았다** (아래 2절의 디버그 빌드 측정과 동일한 기하).
+- 따라서 이 PR 은 (a) `dvh` 가 없는 WebView 에서 `--visual-viewport-height`
+  가 무효가 되어 오버레이가 화면을 넘던 경로, (b) 회전 직후 미디어쿼리가
+  이전 방향을 잠시 유지하는 경로를 닫고, (c) 위 계약을 e2e 로 고정한다.
+  실기기 WebView 156 / Chromium 에서는 두 증상 모두 재현되지 않았다.
+
+## 1. Playwright (Chromium, Android UA, hasTouch)
+
+빌드: `npm run build:web` + `vite preview` (이 워크트리), 언어 `ko`.
+`dialog` = `.modal__dialog` 의 `getBoundingClientRect()`, `body` = `.modal__body`.
+회전은 `page.setViewportSize()` (실제 뷰포트 변경)로 수행.
+
+| viewport | inner/visual | dialog (x,y,w,h → right,bottom) | body (client/scroll) | key 도달 | save |
+|---|---|---|---|---|---|
+| 390×844 (portrait) | 390×844 | 16,16,358,812 → 374,828 | 600 / 1013 | 이미 671–711 안 | 764–804 안 |
+| 844×390 (회전 후 landscape, 다이얼로그 유지) | 844×390 | 198,40,448,310 → 646,350 | 132 / 917 | 스크롤 후 도달 | 302–338 안 |
+| 390×844 (다시 회전) | 390×844 | 16,16,358,812 → 374,828 | 600 / 1013 | 스크롤 후 도달 | 764–804 안 |
+| 800×360 (landscape) | 800×360 | 176,40,448,280 → 624,320 | 102 / 917 | scrollTop 462 후 175–211 | 272–308 안 |
+| 1200×540 (낮은 가로) | 1200×540 | 376,40,448,460 → 824,500 | 272 / 917 | scrollTop 377 후 266–302 | 440–476 안 |
+
+회전 후 `window.innerWidth/innerHeight`, `visualViewport.width/height`,
+`matchMedia('(min-width: 640px)')`, `matchMedia('(max-height: 480px)')`,
+`documentElement.dataset.vpWide/vpShort`, `--visual-viewport-height` 모두
+현재 방향 값으로 갱신됨 (`viewport.ts` 가 px 로 재기록).
+
+## 2. 실기기 (SM-G981N, Android 13, WebView 156.0.8078.47)
+
+`wm size`: 1080×2400 override, density 480 → CSS 360×800.
+회전은 `adb shell cmd window user-rotation lock <0|1>` 로 적용 (WindowManager
+rotation 까지 실제로 바뀜). 디버그 APK `ui.domino.runtime` 0.7.1 + 이 브랜치.
+
+| 상태 | inner/visual | dialog (x,y,w,h → right,bottom) | body (client/scroll) | API 키 | 저장 |
+|---|---|---|---|---|---|
+| portrait 360×800 | 360×800 | 16,50,328,686 → 344,736 | 474 / 1112 | 스크롤 후 395–435 | 672–712 안 |
+| landscape 800×360 (회전 직후) | 800×360 | 169,54,448,266 → 617,320 | 88 / 968 | 스크롤 후 182–218 | 272–308 안 |
+| portrait 360×800 (다시 회전) | 360×800 | 16,50,328,686 → 344,736 | 474 / 1112 | 스크롤 후 도달 | 672–712 안 |
+| 홈 → landscape 회전 → 복귀 | 800×360 | 169,54,448,266 → 617,320 | 88 / 1224 | 스크롤 후 182–218 | 272–308 안 |
+
+회전/백그라운드 복귀마다 `innerWidth/innerHeight`, `visualViewport`, CSS
+미디어쿼리와 `data-vp-*` 가 모두 새 방향으로 바뀌었고 다이얼로그도 즉시
+재배치됨.
+
+## 3. 항목 85 재현 여부 / 원인 기록
+
+- **재현되지 않음.** 0.7.1 릴리스(다이얼로그 열린 채 전경 회전)와 이 브랜치
+  디버그 빌드(전경 회전, 백그라운드 회전 후 복귀, 가로 상태로 재시작) 모두에서
+  이전 방향 레이아웃이 남는 상태를 만들지 못했다. 매 회전에서 WebView(156)가
+  `innerWidth/innerHeight`·`visualViewport`·미디어쿼리를 새 방향으로 갱신했다.
+- 실측 중 발견한 함정: `adb shell settings put system user_rotation N` 만
+  바꾸면 `mCurrentRotation` 이 그대로인 경우가 있었다(`USER_ROTATION_FREE`
+  / rotation freeze). 이때 화면과 앱은 계속 같은(이전) 방향으로 일관되므로
+  "이전 레이아웃"이 아니라 "회전이 안 된 것"이다. 회전 측정은
+  `cmd window user-rotation lock N` 으로 해야 한다.
+- 방어: 최신 WebView 가 아닌 환경에서는 `100dvh` 가 없어
+  `--visual-viewport-height` 가 무효 → 오버레이 높이가 `auto` 가 되어
+  "다이얼로그가 화면을 넘고 스크롤이 안 되는" 항목 83 증상이 그대로
+  재현된다. `100vh` 폴백 + `viewport.ts` 의 px 재측정 + `data-vp-wide/short`
+  CSS 미러가 그 구멍을 닫는다.
