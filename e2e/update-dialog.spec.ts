@@ -121,10 +121,14 @@ const SHOTS = 'docs/evidence/072-update-modal'
 
 async function openWithUpdate(
   page: Page,
-  scenario: Scenario = 'success'
+  scenario: Scenario = 'success',
+  lang = 'ko'
 ): Promise<void> {
-  await seedMockLlm(page)
+  await seedMockLlm(page) // pins ko; a later init script may override it
   await installFakeUpdater(page, scenario)
+  if (lang !== 'ko') {
+    await page.addInitScript((l) => localStorage.setItem('domino:lang', l), lang)
+  }
   page.on('pageerror', (e) => console.log('[pageerror]', e.message))
   await page.goto('/')
 }
@@ -429,4 +433,56 @@ test.describe('update dialog on a 360px phone', () => {
       })
     ).toBe(true)
   })
+})
+
+test.describe('update dialog: the Russian fallback label', () => {
+  // The ru label used to run past the dialog in both orientations (26px over
+  // on an 800×360 desktop, 78px clipped on a 360×800 phone).
+  for (const vp of [
+    { width: 360, height: 800, shot: 'ru-failed-360x800' },
+    { width: 800, height: 360, shot: 'ru-failed-800x360' }
+  ]) {
+    test(`failed: every footer button stays inside the dialog at ${vp.width}x${vp.height}`, async ({
+      page
+    }) => {
+      await page.setViewportSize({ width: vp.width, height: vp.height })
+      await openWithUpdate(page, 'fail', 'ru')
+      const dlg = page.getByRole('dialog', { name: 'Обновление до v9.9.9' })
+      await expect(dlg).toBeVisible()
+      await dlg.getByRole('button', { name: 'Установить сейчас' }).click()
+
+      // Let the fake updater reach its checksum failure: the long release-page
+      // fallback appears only in this state.
+      await expect(dlg.locator('[role="alert"]')).toContainText('Не удалось обновить', {
+        timeout: 5_000
+      })
+      const fallback = dlg.getByRole('button', { name: 'Открыть страницу релизов GitHub' })
+      await expect(fallback).toBeVisible()
+      await dlg.screenshot({ path: `${SHOTS}/${vp.shot}.png` })
+
+      const dialogBox = await dlg.boundingBox()
+      const buttonBox = await fallback.boundingBox()
+      if (!dialogBox || !buttonBox) throw new Error('the dialog or its button has no box')
+
+      // The fallback ends inside the dialog, and the dialog inside the viewport.
+      const dialogRight = dialogBox.x + dialogBox.width
+      expect(buttonBox.x).toBeGreaterThanOrEqual(dialogBox.x - 0.5)
+      expect(buttonBox.x + buttonBox.width).toBeLessThanOrEqual(dialogRight + 0.5)
+      expect(buttonBox.x + buttonBox.width).toBeLessThanOrEqual(vp.width + 0.5)
+
+      // No button in the footer escapes the dialog either.
+      const rights = await dlg
+        .locator('.update-footer .button')
+        .evaluateAll((els) => els.map((el) => el.getBoundingClientRect().right))
+      expect(rights.length).toBeGreaterThan(0)
+      expect(rights.every((right) => right <= dialogRight + 0.5)).toBe(true)
+
+      // The page itself never gains a horizontal scrollbar.
+      const widths = await page.evaluate(() => ({
+        scroll: document.documentElement.scrollWidth,
+        viewport: window.innerWidth
+      }))
+      expect(widths.scroll).toBe(widths.viewport)
+    })
+  }
 })
