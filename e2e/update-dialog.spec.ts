@@ -185,7 +185,7 @@ test.describe('update dialog', () => {
     }
 
     // Esc means later — and later means this version stays quiet for this
-    // session, with the deferral time recorded (the settings dot reads it).
+    // session, with the deferral time recorded.
     await page.keyboard.press('Escape')
     await expect(dlg).toHaveCount(0)
     expect(
@@ -294,12 +294,6 @@ test.describe('update dialog', () => {
     await expect(dlg).toBeVisible()
     await page.keyboard.press('Escape') // later: skipped
     await expect(dlg).toHaveCount(0)
-
-    // "Later" leaves a reminder: the settings icon carries a dot for 24h.
-    await page.reload()
-    await expect(page.getByRole('button', { name: '설정', exact: true })).toHaveClass(
-      /update-dot/
-    )
 
     await page.getByRole('button', { name: '설정', exact: true }).click()
     const settings = page.getByRole('dialog', { name: '설정', exact: true })
