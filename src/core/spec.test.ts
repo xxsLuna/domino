@@ -99,6 +99,59 @@ describe('validateUiSpec (model output)', () => {
     expect(describeUiSpecProblem({ version: 1, page: 'p', pages: [] })).toMatch(/^pages: /)
     expect(describeUiSpecProblem(page([]))).toBeNull()
   })
+
+  it('keeps the exact model-facing wording (pinned across the zod 4 upgrade)', () => {
+    // zod 4 rewrote the default messages ("Array must contain at least 1
+    // element(s)" → "Too small: …"); this text goes back to the model as
+    // repair feedback, so it is pinned here — update deliberately.
+    expect(describeUiSpecProblem({ version: 1, page: 'p', pages: [] })).toBe(
+      'pages: Too small: expected array to have >=1 items'
+    )
+    expect(describeUiSpecProblem({ version: 1, page: 5, pages: 'nope' })).toBe(
+      'page: Invalid input: expected string, received undefined; pages: Too small: expected array to have >=1 items'
+    )
+  })
+})
+
+describe('specs stored by earlier versions (schema compatibility)', () => {
+  // What screenStore/pageStore persisted in the 0.5.x era: bindings, coercible
+  // ids, permissive state values, JSON round-tripped through storage. The zod
+  // 3 → 4 upgrade kept every stored screen loading byte-identically (verified
+  // by running the module under both versions); this pins that result.
+  it('loads a 0.5.x-era stored screen untouched', () => {
+    const stored = {
+      version: 1,
+      page: 'leads',
+      nav: [
+        { id: 'leads', label: 'Leads', icon: 'list', badge: { $data: 'api:GET /leads.length' } },
+        { id: 'home', label: 'Home' }
+      ],
+      state: { q: '', dense: true, page: 1 },
+      pages: [
+        {
+          id: 'leads',
+          name: 'Leads',
+          layout: [
+            {
+              name: 'Table',
+              id: 't1',
+              grid: { x: 0, y: 0, w: 12, h: 8 },
+              props: {
+                rows: { $data: 'api:GET /leads.items' },
+                columns: [
+                  { key: 'name', label: 'Name' },
+                  { key: 'created_at', label: 'Created' }
+                ]
+              }
+            },
+            { name: 'Text', id: '2', props: { text: 'Loaded 42 leads' }, children: [] }
+          ]
+        },
+        { id: 'home', name: 'Home', layout: [] }
+      ]
+    }
+    expect(validateUiSpec(JSON.parse(JSON.stringify(stored)))).toEqual(stored)
+  })
 })
 
 describe('withKnownPages', () => {

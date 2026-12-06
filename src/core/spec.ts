@@ -177,7 +177,7 @@ const cardNodeSchema: z.ZodType<CardNode> = z.lazy(() =>
     name: z.string().min(1),
     id: z.string().optional(),
     grid: gridSchema.optional(),
-    props: z.record(z.unknown()).optional(),
+    props: z.record(z.string(), z.unknown()).optional(),
     children: z.array(cardNodeSchema).optional()
   })
 )
@@ -229,7 +229,7 @@ export const uiSpecSchema = z.object({
   nav: navSchema.optional(),
   // Registered so the validated spec carries `state` (z.object strips unknown
   // keys) — the engine then records it in history and the model sees it.
-  state: z.record(z.unknown()).optional(),
+  state: z.record(z.string(), z.unknown()).optional(),
   pages: z.array(pageSpecSchema).min(1)
 })
 
