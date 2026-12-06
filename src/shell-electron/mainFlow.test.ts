@@ -161,3 +161,45 @@ describe('packaged CSP header', () => {
     expect(fake.webRequestHandlers.length).toBe(0)
   })
 })
+
+describe('self-update wiring', () => {
+  it('registers the update check, install, cancel and open-releases channels', async () => {
+    const fake = await bootMain([])
+    expect(fake.ipcMain.handlers.has('update:check')).toBe(true)
+    expect(fake.ipcMain.handlers.has('update:version')).toBe(true) // Settings' version row
+    expect(fake.ipcMain.handlers.has('update:incomplete')).toBe(true) // the attempt marker's answer
+    expect([...fake.ipcMain.ons]).toEqual(
+      expect.arrayContaining(['update:install', 'update:cancel', 'update:open-releases'])
+    )
+  })
+
+  /**
+   * The updater's win/mac paths end in app.quit; the flush that protects user
+   * data is this before-quit sequence (the linux paths use app.exit and are
+   * pinned in updater.test.ts). Quit must be held, the renderer asked to
+   * write, and only then may the process go.
+   */
+  it('before-quit holds the exit, asks the renderer to flush, then quits', async () => {
+    const fake = await bootMain([], true)
+    const win = fake.BrowserWindow.all[0]
+    win.webContents.emit('did-finish-load')
+    let prevented = false
+    fake.app.emit('before-quit', {
+      preventDefault: () => {
+        prevented = true
+      }
+    })
+    expect(prevented).toBe(true) // the exit waits for the flush
+    expect(
+      win.webContents.sent.some((m) => m.channel === 'storage:flush-request')
+    ).toBe(true) // the renderer was asked to write its state
+    // No ack arrives in the fake, so the timeout path releases the quit —
+    // a renderer that hangs can delay the exit, never block it forever.
+    await vi.waitFor(
+      () => {
+        expect(fake.app.quitCalls).toBeGreaterThan(0)
+      },
+      { timeout: 4_000 }
+    )
+  })
+})

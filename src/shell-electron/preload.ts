@@ -43,10 +43,23 @@ export interface DominoBridge {
   /** Filesystem path of a dropped/picked File (File.path is gone since Electron 32). */
   pathForFile(file: File): string
   update: {
-    /** Newer GitHub release for this platform, or null. */
+    /** Newer GitHub release for this platform, or null. Rejects when the check fails. */
     check(): Promise<UpdateInfo | null>
+    /** The running app version, straight from the app process (`app.getVersion()`). */
+    version(): Promise<string>
+    /**
+     * The last install attempt that never completed (macOS rolled the bundle
+     * back, SmartScreen blocked the installer…), reported exactly once —
+     * reading it clears the marker.
+     */
+    incomplete(): Promise<{ version: string; at: string; asset: string } | null>
     /** Download, install and relaunch; progress and errors arrive via the callbacks. */
     install(onProgress: (p: UpdateProgress) => void, onError: (message: string) => void): void
+    /**
+     * Abort the download in flight (the partial file is deleted and a retry
+     * starts from zero). Ignored once the installer owns the process.
+     */
+    cancel(): void
     openReleases(): void
   }
 }
@@ -103,8 +116,18 @@ const bridge: DominoBridge = {
   pathForFile: (file) => webUtils.getPathForFile(file),
   update: {
     check: () => ipcRenderer.invoke('update:check'),
+    version: () => ipcRenderer.invoke('update:version'),
+    incomplete: () => ipcRenderer.invoke('update:incomplete'),
     install: (onProgress, onError) => {
-      const progress = (_e: IpcRendererEvent, p: UpdateProgress): void => onProgress(p)
+      const progress = (_e: IpcRendererEvent, p: UpdateProgress): void => {
+        // A cancelled download ends the exchange: the modal returns to
+        // "available" and a retry re-installs with fresh listeners.
+        if (p.phase === 'cancelled') {
+          ipcRenderer.removeListener('update:progress', progress)
+          ipcRenderer.removeListener('update:error', error)
+        }
+        onProgress(p)
+      }
       const error = (_e: IpcRendererEvent, message: string): void => {
         ipcRenderer.removeListener('update:progress', progress)
         ipcRenderer.removeListener('update:error', error)
@@ -114,6 +137,7 @@ const bridge: DominoBridge = {
       ipcRenderer.on('update:error', error)
       ipcRenderer.send('update:install')
     },
+    cancel: () => ipcRenderer.send('update:cancel'),
     openReleases: () => ipcRenderer.send('update:open-releases')
   },
   netFetch: (url, req, onEvent) => {

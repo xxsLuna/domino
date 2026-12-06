@@ -61,11 +61,27 @@ export interface UpdateInfo {
 }
 
 export type UpdateProgress =
-  { phase: 'download'; received: number; total: number } | { phase: 'install' }
+  | { phase: 'download'; received: number; total: number }
+  | { phase: 'install' }
+  /** The download was cancelled: the partial file is gone, a retry starts over. */
+  | { phase: 'cancelled' }
+
+/** One install attempt the app process recorded before its installer took over. */
+export interface UpdateAttempt {
+  version: string
+  at: string
+  /** The asset file name downloaded for that attempt. */
+  asset: string
+}
 
 interface UpdateBridge {
   check(): Promise<UpdateInfo | null>
+  /** Present on the desktop bridge: the app process's own `app.getVersion()`. */
+  version?(): Promise<string>
+  /** Present on the desktop bridge: a leftover attempt marker, answered once. */
+  incomplete?(): Promise<UpdateAttempt | null>
   install(onProgress: (p: UpdateProgress) => void, onError: (message: string) => void): void
+  cancel(): void
   openReleases(): void
 }
 

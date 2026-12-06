@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Spinner } from '@heroui/react'
 import { App as CapacitorApp } from '@capacitor/app'
 import type { PluginListenerHandle } from '@capacitor/core'
@@ -23,7 +23,8 @@ import { useSystemTheme } from './useSystemTheme'
 import { t, useI18n } from './i18n'
 import { Maker } from './screens/Maker'
 import { Settings } from './screens/Settings'
-import { UpdateBanner } from './screens/UpdateBanner'
+import { Toast } from '@heroui/react'
+import { UpdateDialog, type UpdateCheckOutcome, type UpdateDialogHandle } from './screens/UpdateDialog'
 import { Welcome } from './screens/Welcome'
 import { Runtime } from './screens/Runtime'
 
@@ -53,6 +54,16 @@ export function App(): React.JSX.Element {
   }, [loaded, storage])
   const systemTheme = useSystemTheme()
   useI18n() // re-render everything when the language changes
+
+  // The update dialog lives here so Settings' "check for updates" row can
+  // reopen it; the banner it replaces is gone — the modal never steals layout.
+  const updateRef = useRef<UpdateDialogHandle>(null)
+  const runUpdateCheck = useCallback(async (): Promise<UpdateCheckOutcome> => {
+    return (await updateRef.current?.check()) ?? 'latest'
+  }, [])
+  // The row only means something where an updater exists (desktop bridge,
+  // or the phone shell asking the release API).
+  const canCheckUpdate = Boolean(window.dominoBridge?.update) || isNativeMobile()
 
   useEffect(() => {
     refreshDominoLlm()
@@ -184,7 +195,6 @@ export function App(): React.JSX.Element {
 
   return (
     <div className="app">
-      <UpdateBanner />
       {loaded ? (
         <Runtime
           key={openSeq}
@@ -227,6 +237,7 @@ export function App(): React.JSX.Element {
           dominoId={loaded?.domino.id ?? null}
           openConsent={loaded?.openConsent ?? null}
           consentSource={loaded?.source ?? null}
+          updateCheck={canCheckUpdate ? runUpdateCheck : undefined}
           onSaved={(next) => setConfig(next)}
           onDominoChanged={refreshDominoLlm}
           onConsentAllowed={allowOpenConsent}
@@ -237,6 +248,14 @@ export function App(): React.JSX.Element {
       {/* The open-confirmation modal: one dialog serving every open path —
           remote URL, domino:// link, inline payload, recents, deep link. */}
       <OpenConsentGate />
+
+      {/* The self-update dialog: checks once at launch, reopened from the
+          Settings info section; never blocks startup. */}
+      <UpdateDialog ref={updateRef} />
+
+      {/* The app-wide toast region (HeroUI): where a failed update check —
+          and future transient notices — surface without stealing layout. */}
+      <Toast.Provider placement="bottom" />
     </div>
   )
 }

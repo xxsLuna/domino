@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import type { UpdateCheckOutcome } from './UpdateDialog'
 import {
   Button,
   Description,
@@ -57,6 +58,8 @@ import { getKeyStorageStatus, getStorage, isElectron, type KeyStorageStatus } fr
 import { t, useI18n, LANGUAGES, type LangPref } from '../i18n'
 import type { MessageKey } from '../i18nMessages'
 
+declare const __APP_VERSION__: string
+
 interface SettingsProps {
   config: LLMConfig
   /** Open domino — enables the per-domino LLM override section. */
@@ -73,6 +76,12 @@ interface SettingsProps {
   onDominoChanged?: () => void
   /** Consent just flipped to allow: reopen the open file with external on. */
   onConsentAllowed?: () => void
+  /**
+   * Desktop/phone shells: enables the info/update row. The callback re-runs
+   * the updater check and opens the update dialog when something is new
+   * (even a version "later" skipped); resolving false means nothing new.
+   */
+  updateCheck?: () => Promise<UpdateCheckOutcome>
   onClose: () => void
 }
 
@@ -210,6 +219,7 @@ export function Settings({
   onSaved,
   onDominoChanged,
   onConsentAllowed,
+  updateCheck,
   onClose
 }: SettingsProps): React.JSX.Element {
   const [draft, setDraft] = useState<LLMConfig>({ ...config })
@@ -219,6 +229,19 @@ export function Settings({
   const [tokenWarn, setTokenWarn] = useState<number>(DEFAULT_TOKEN_WARN)
   const [audit, setAudit] = useState<StorageAudit | null>(null)
   const [busy, setBusy] = useState(false)
+  // Update row: the check lives in the update dialog; this row only runs it
+  // and leaves one quiet line when the app is already on the newest build (a
+  // failed check is the dialog's toast, never this line — B1).
+  const [updateChecking, setUpdateChecking] = useState(false)
+  const [updateNote, setUpdateNote] = useState<string | null>(null)
+  // The version row shows the app process's own version; off desktop (no
+  // bridge) or before the answer lands, the build-time constant stands in.
+  const [appVersion, setAppVersion] = useState<string | null>(null)
+  useEffect(() => {
+    void window.dominoBridge?.update?.version?.()
+      .then(setAppVersion)
+      .catch(() => undefined)
+  }, [])
   // Desktop secret-persistence warning: the keychain can't encrypt (a save
   // then lives for this session only), or an older build left a key on disk
   // unencrypted. Null off desktop, where neither case exists.
@@ -746,6 +769,53 @@ export function Settings({
                       {t('set.consentAllow')}
                     </Button>
                   )}
+                </div>
+              </section>
+            ) : null}
+
+            {/* ------------------------- info section -------------------------- */}
+            {updateCheck ? (
+              <section aria-label={t('up.infoTitle')} className="storage-section">
+                <h4 className="storage-heading">{t('up.infoTitle')}</h4>
+                {/* Version row: what the app process itself reports. */}
+                <div className="storage-row">
+                  <div className="storage-row-main">
+                    <div className="storage-row-title">
+                      <strong>{t('up.versionRow')}</strong>
+                    </div>
+                  </div>
+                  <span className="text-xs font-mono">v{appVersion ?? __APP_VERSION__}</span>
+                </div>
+                {/* Update row: the dialog opens only on a successful check;
+                    "latest" is one quiet line, failure is the dialog's own
+                    toast — never this line, never a fake up-to-date claim. */}
+                <div className="storage-row">
+                  <div className="storage-row-main">
+                    <div className="storage-row-title">
+                      <strong>{t('up.updateRow')}</strong>
+                    </div>
+                    {updateNote ? (
+                      <span className="text-xs text-muted" role="status">
+                        {updateNote}
+                      </span>
+                    ) : null}
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    isDisabled={updateChecking}
+                    onPress={() => {
+                      setUpdateChecking(true)
+                      setUpdateNote(null)
+                      void updateCheck()
+                        .then((outcome) => {
+                          if (outcome === 'latest') setUpdateNote(t('up.latest'))
+                        })
+                        .finally(() => setUpdateChecking(false))
+                    }}
+                  >
+                    {updateChecking ? t('up.checking') : t('up.checkNow')}
+                  </Button>
                 </div>
               </section>
             ) : null}
