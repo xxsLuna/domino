@@ -49,7 +49,9 @@ import {
   type DominoStorage,
   type StorageAudit
 } from '@core/session/storageAudit'
+import { ErrorDetails } from '@core/ui/components'
 import { Icon } from '@core/ui/icons'
+import type { BannerError } from '../llmError'
 import { getKeyStorageStatus, getStorage, isElectron, type KeyStorageStatus } from '../platform'
 import { t, useI18n, LANGUAGES, type LangPref } from '../i18n'
 import type { MessageKey } from '../i18nMessages'
@@ -211,7 +213,7 @@ export function Settings({
 }: SettingsProps): React.JSX.Element {
   const [draft, setDraft] = useState<LLMConfig>({ ...config })
   const [saved, setSaved] = useState(false)
-  const [saveError, setSaveError] = useState<string | null>(null)
+  const [saveError, setSaveError] = useState<BannerError | null>(null)
   const [showKey, setShowKey] = useState(false)
   const [tokenWarn, setTokenWarn] = useState<number>(DEFAULT_TOKEN_WARN)
   const [audit, setAudit] = useState<StorageAudit | null>(null)
@@ -300,7 +302,7 @@ export function Settings({
       setKeyStatus(await getKeyStorageStatus())
       window.setTimeout(() => setSaved(false), 2_000)
     } catch (err) {
-      setSaveError(t('set.saveFail', { msg: (err as Error).message }))
+      setSaveError({ message: t('set.saveFail'), detail: (err as Error).message })
     }
   }
 
@@ -399,7 +401,7 @@ export function Settings({
       setKeyStatus(await getKeyStorageStatus())
     } catch (err) {
       // e.g. a corrupt secure store refuses to be overwritten
-      setSaveError(t('set.saveFail', { msg: (err as Error).message }))
+      setSaveError({ message: t('set.saveFail'), detail: (err as Error).message })
     }
   }
 
@@ -810,8 +812,13 @@ export function Settings({
             </Button>
             <div className="flex items-center gap-3">
               {saveError ? (
-                <span className="text-sm text-danger" role="alert">
-                  {saveError}
+                <span className="flex items-center gap-2">
+                  <span className="text-sm text-danger" role="alert">
+                    {saveError.message}
+                  </span>
+                  {/* The store's own words stay out of the sentence — they are
+                      the collapsed technical line under it. */}
+                  {saveError.detail ? <ErrorDetails text={saveError.detail} /> : null}
                 </span>
               ) : null}
               {saved ? (

@@ -3,8 +3,10 @@ import { Button, Modal } from '@heroui/react'
 import { buildPageGraph, toMermaid, type GraphEdge } from '@core/pageGraph'
 import type { DominoFile } from '@core/domino/types'
 import type { NavItem, UiSpec } from '@core/spec'
+import { ErrorDetails } from '@core/ui/components'
 import { Icon } from '@core/ui/icons'
 import { useSystemTheme } from '../useSystemTheme'
+import { ModalDialog } from '../dialogModal'
 import { t } from '../i18n'
 
 /**
@@ -59,7 +61,8 @@ class GraphBoundary extends Component<{ children: ReactNode }, { error: string |
     if (this.state.error) {
       return (
         <div className="text-sm text-warning" role="alert">
-          {t('graph.boundaryFail', { msg: this.state.error })}
+          <span>{t('graph.boundaryFail')}</span>
+          <ErrorDetails text={this.state.error} />
         </div>
       )
     }
@@ -370,7 +373,7 @@ export function PageGraphDialog({
       variant="blur"
     >
       <Modal.Container size="lg" placement="center" scroll="inside">
-        <Modal.Dialog aria-label={t('graph.title')}>
+        <ModalDialog aria-label={t('graph.title')}>
           <Modal.CloseTrigger aria-label={t('common.close')} />
           <Modal.Header>
             <Modal.Heading>{t('graph.title')}</Modal.Heading>
@@ -456,7 +459,8 @@ export function PageGraphDialog({
               {rendering ? <div className="graph-status">{t('graph.working')}</div> : null}
               {error ? (
                 <div className="text-sm text-warning" role="alert">
-                  {t('graph.fail', { msg: error })}
+                  <span>{t('graph.fail')}</span>
+                  <ErrorDetails text={error} />
                 </div>
               ) : null}
               <details className="graph-source">
@@ -478,7 +482,7 @@ export function PageGraphDialog({
               </details>
             </GraphBoundary>
           </Modal.Body>
-        </Modal.Dialog>
+        </ModalDialog>
       </Modal.Container>
     </Modal.Backdrop>
   )

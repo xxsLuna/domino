@@ -40,7 +40,9 @@ setTranslator((key, params) => {
     'ui.progress': 'Progress',
     'ui.searchClear': '검색 지우기',
     'common.cancel': '취소',
-    'common.close': 'Dismiss'
+    'common.close': 'Dismiss',
+    'ui.details': '상세 보기',
+    'ui.hideDetails': '상세 닫기'
   }
   const raw = ko[key] ?? key
   return params
@@ -205,6 +207,39 @@ describe('Alert recovery action', () => {
     const html = renderToStaticMarkup(createElement(Alert, { variant: 'info', message: 'hi' }))
     expect(html).not.toContain('다시 시도')
     expect(html).toContain('hi')
+  })
+})
+
+describe('Alert technical details split', () => {
+  it('keeps the raw detail behind a collapsed aria-expanded disclosure', () => {
+    const html = renderToStaticMarkup(
+      createElement(Alert, {
+        variant: 'danger',
+        title: '화면을 만들지 못했습니다',
+        message: '서버 문제가 있었습니다',
+        details: 'LLM request failed: 503 Service Unavailable'
+      })
+    )
+    // The user phrase is in the open…
+    expect(html).toContain('서버 문제가 있었습니다')
+    // …the raw wording is present but COLLAPSED behind a disclosure.
+    expect(html).toContain('LLM request failed: 503 Service Unavailable')
+    const toggle = attrsOf(html, 'button', 'class="error-details-toggle"')
+    expect(toggle['aria-expanded']).toBe('false')
+    expect(toggle['aria-controls']).toBeTruthy()
+    // The controlled region exists and is hidden until opened.
+    expect(html).toContain(`id="${toggle['aria-controls']}"`)
+    expect(html).toContain('hidden=""')
+    // The toggle speaks the interface language, not a raw label.
+    expect(html).toContain('상세 보기')
+  })
+
+  it('draws no disclosure at all when there is no technical detail', () => {
+    const html = renderToStaticMarkup(
+      createElement(Alert, { variant: 'info', message: 'hi', title: 'x' })
+    )
+    expect(html).not.toContain('error-details-toggle')
+    expect(html).not.toContain('hidden=""')
   })
 })
 

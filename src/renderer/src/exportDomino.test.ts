@@ -186,21 +186,23 @@ describe('saveDominoFile on Android', () => {
 })
 
 describe('dominoSaveFailureMessage', () => {
-  const translate = (key: string, params?: Record<string, string | number>): string =>
-    `${key}:${params?.msg ?? ''}`
+  const translate = (key: string): string => key
 
   it('blames the write step in its own translated line', () => {
     const err = new DominoSaveError('write', 'CapacitorException: bad base-64')
-    expect(dominoSaveFailureMessage(err, translate)).toBe(
-      'rt.exportWriteFail:CapacitorException: bad base-64'
-    )
+    // Phrase + reason are separate channels: the phrase carries no raw text.
+    expect(dominoSaveFailureMessage(err, translate)).toEqual({
+      message: 'rt.exportWriteFail',
+      detail: 'CapacitorException: bad base-64'
+    })
   })
 
   it('blames the share step in its own translated line', () => {
     const err = new DominoSaveError('share', 'CapacitorException: Unsupported url')
-    expect(dominoSaveFailureMessage(err, translate)).toBe(
-      'rt.exportShareFail:CapacitorException: Unsupported url'
-    )
+    expect(dominoSaveFailureMessage(err, translate)).toEqual({
+      message: 'rt.exportShareFail',
+      detail: 'CapacitorException: Unsupported url'
+    })
   })
 
   it('leaves a source-load failure to the caller — the source-missing line stands', () => {

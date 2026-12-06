@@ -17,6 +17,9 @@ vi.mock('./platform', () => {
 vi.mock('./i18n', () => ({ t: (key: string) => key }))
 
 const { DominoLoadError, loadAndParse, parseLoaded } = await import('./loadDomino')
+// The class arrives via dynamic import (a value binding), so the type is
+// re-derived from the module for the error-shape assertions below.
+type DominoLoadErr = import('./loadDomino').DominoLoadError
 
 const FILE = [
   '[meta]',
@@ -98,5 +101,29 @@ describe('loadDomino [api] base_url fence', () => {
     await expect(
       loadAndParse({ type: 'text', text: fileWith('https://crm.internal') })
     ).rejects.toBeInstanceOf(DominoLoadError)
+  })
+
+  it('carries the policy reason as detail, never in the sentence', () => {
+    try {
+      parseLoaded(fileWith('http://169.254.169.254'), TEXT)
+      expect.unreachable('a metadata backend must not open')
+    } catch (err) {
+      const e = err as DominoLoadErr
+      // Message = the translated phrase alone; the guard's own words (host
+      // class) sit in the collapsed detail the UI can hide.
+      expect(e.message).toBe('net.blockedTarget')
+      expect(e.message).not.toContain('private')
+      expect(e.detail).toContain('private')
+    }
+  })
+
+  it('names the unparseable file in the message and keeps the lines as detail', async () => {
+    const err = await loadAndParse({ type: 'text', text: '[api]\n' }).catch((e: unknown) => e)
+    const e = err as DominoLoadErr
+    expect(e).toBeInstanceOf(DominoLoadError)
+    expect(e.message).toBe('load.parseFailShort')
+    // The per-line findings (parser wording) are the collapsible second line.
+    expect(e.detail).toBe('load.parseFail')
+    expect(e.diagnostics.length).toBeGreaterThan(0)
   })
 })

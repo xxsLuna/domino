@@ -3,6 +3,7 @@ import { Button, Modal } from '@heroui/react'
 import type { OpenConfirmInfo, OpenReadFrom, OpenSend } from '@core/session/openConsent'
 import { setOpenConsentPrompt } from '@core/session/openConsent'
 import { t } from './i18n'
+import { ModalDialog } from './dialogModal'
 
 /**
  * The "open this unfamiliar app?" confirmation. One modal, mounted once by
@@ -60,7 +61,7 @@ export function OpenConsentGate(): React.JSX.Element | null {
   return (
     <Modal.Backdrop isOpen onOpenChange={(open) => !open && answer(false)} variant="blur">
       <Modal.Container size="sm" placement="auto">
-        <Modal.Dialog aria-label={t('oc.title')}>
+        <ModalDialog aria-label={t('oc.title')}>
           <Modal.Header>
             <Modal.Heading>{t('oc.title')}</Modal.Heading>
             <p className="text-sm text-muted">{t('oc.sub', { name: ask.info.name })}</p>
@@ -76,7 +77,7 @@ export function OpenConsentGate(): React.JSX.Element | null {
             </Button>
             <Button onPress={() => answer(true)}>{t('oc.open')}</Button>
           </Modal.Footer>
-        </Modal.Dialog>
+        </ModalDialog>
       </Modal.Container>
     </Modal.Backdrop>
   )

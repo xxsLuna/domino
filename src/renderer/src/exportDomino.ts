@@ -1,4 +1,5 @@
 import { isNativeMobile } from './platform'
+import type { BannerError } from './llmError'
 
 /**
  * Saving an exported .domino (the runtime's export chooser and the maker's
@@ -48,11 +49,14 @@ export class DominoSaveError extends Error {
 export function dominoSaveFailureMessage(
   err: unknown,
   translate: (key: string, params?: Record<string, string | number>) => string
-): string | null {
+): BannerError | null {
   if (!(err instanceof DominoSaveError)) return null
-  return translate(err.phase === 'write' ? 'rt.exportWriteFail' : 'rt.exportShareFail', {
-    msg: err.reason
-  })
+  // The phrase stays in the UI language; the native plugin's own words
+  // (`reason`, English by nature) become the collapsed technical line.
+  return {
+    message: translate(err.phase === 'write' ? 'rt.exportWriteFail' : 'rt.exportShareFail'),
+    detail: err.reason
+  }
 }
 
 /** name: message, clipped — error details go on the banner and the console. */

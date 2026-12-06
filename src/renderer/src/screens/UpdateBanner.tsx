@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Button, ProgressBar, Spinner } from '@heroui/react'
+import { ErrorDetails } from '@core/ui/components'
 import { Icon } from '@core/ui/icons'
 import { isNewer, RELEASES_REPO, RELEASES_URL } from '@core/version'
 import type { UpdateInfo, UpdateProgress } from '../platform'
@@ -180,7 +181,9 @@ export function UpdateBanner(): React.JSX.Element | null {
         </>
       ) : (
         <>
-          <span className="update-text">{t('up.failed', { msg: state.message })}</span>
+          <span className="update-text">{t('up.failed')}</span>
+          {/* The updater's own words are the collapsed line, not the sentence. */}
+          <ErrorDetails text={state.message} />
           <Button size="sm" variant="secondary" onPress={install}>
             {t('up.retry')}
           </Button>

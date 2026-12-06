@@ -14,6 +14,7 @@ import { Alert } from '@core/ui/components'
 import { Icon } from '@core/ui/icons'
 import type { LLMConfig } from '@core/llm'
 import { DominoLoadError, loadAndParse, type LoadedDomino } from './loadDomino'
+import type { BannerError } from './llmError'
 import { useBackHandler } from './backStack'
 import { getStorage, isNativeMobile, syncSystemBars } from './platform'
 import { OpenConsentGate } from './openConsentUi'
@@ -37,7 +38,7 @@ export function App(): React.JSX.Element {
   const [openSeq, setOpenSeq] = useState(0)
   const [makerOpen, setMakerOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<BannerError | null>(null)
   // A domino may run on its own provider/model (kept next to, never inside,
   // the .domino file). The open domino's override wins over the global one.
   const [dominoLlm, setDominoLlm] = useState<LLMConfig | null>(null)
@@ -92,7 +93,13 @@ export function App(): React.JSX.Element {
         // with external off — see the gate in loadDomino).
         if (err instanceof OpenCancelledError) return
         setLoaded(null)
-        setLoadError(err instanceof DominoLoadError ? err.message : (err as Error).message)
+        // The banner phrase stays in the UI language; the raw reason rides
+        // along only as the collapsed technical detail under it.
+        setLoadError(
+          err instanceof DominoLoadError
+            ? { message: err.message, detail: err.detail }
+            : { message: (err as Error).message }
+        )
       }
     },
     [show, storage]
@@ -112,13 +119,13 @@ export function App(): React.JSX.Element {
   // Drag a .domino file anywhere onto the window to open it.
   const dragging = useFileDrop((file) => {
     if (!/\.domino$/i.test(file.name)) {
-      setLoadError(t('app.dropOnly', { name: file.name }))
+      setLoadError({ message: t('app.dropOnly', { name: file.name }) })
       return
     }
     const path = window.dominoBridge?.pathForFile?.(file)
     void (async () => {
       await openSource(path ? { type: 'file', path } : { type: 'text', text: await file.text() })
-    })().catch((err) => setLoadError((err as Error).message))
+    })().catch((err) => setLoadError({ message: (err as Error).message }))
   })
 
   // Boot: BYOK config + OS-level *.domino open requests (double click / open-with).
@@ -168,7 +175,8 @@ export function App(): React.JSX.Element {
       <Alert
         variant="danger"
         title={t('app.openFailTitle')}
-        message={loadError}
+        message={loadError.message}
+        details={loadError.detail}
         onClose={() => setLoadError(null)}
       />
     </div>

@@ -237,8 +237,17 @@
 .app-bar-actions {
   display: flex;
   align-items: center;
-  gap: 4px;
+  /* The 32px icon buttons carry `.hit-44` squares 6px past each edge; a
+     12px gap (44 − 32) keeps two neighbours' hit areas from overlapping —
+     the same room the pager strip got in PR B. */
+  gap: 12px;
   flex-shrink: 0;
+  /* The centered `.app-bar-edit` (z 2) overlaps this cluster's left tail
+     while a turn streams (status text + stop + chips make the row wide).
+     The actions own the top layer: they are the controls of the moment,
+     and a stop button the edit box can swallow is not a control at all. */
+  position: relative;
+  z-index: 3;
 }
 .status-text {
   max-width: 40vw;
@@ -1515,7 +1524,13 @@
 .hit-44 {
   position: relative;
 }
-.hit-44::after {
+/* The modal/sheet/dialog close X: a 24px corner button, enlarged the same
+   way for EVERY dialog at once (all seven use this HeroUI slot class). It
+   keeps HeroUI's own absolute corner placement — that already anchors the
+   square — and the square opens over the dialog's own padding: no target
+   there, nothing visible moves. */
+.hit-44::after,
+.modal__close-trigger::after {
   content: '';
   position: absolute;
   top: 50%;
@@ -1528,6 +1543,67 @@
    vertical margin widens only this column inside the card's stacked list. */
 .state-step {
   margin-block: 6px;
+}
+/* Menu rows (both ⋯ menus and the dev flyout rows): stacked at 36px with
+   ZERO gap, so a hit-only square would be stolen by the neighbour painted
+   over it — a row that overlaps its neighbour's target is exactly what the
+   rule above forbids. The row therefore takes the touch height FOR REAL
+   (iOS menus ship 44px rows for the same reason); width already clears 44. */
+.menu-item,
+.menu-submenu-items button {
+  min-height: 44px;
+}
+/* Generated app forms (.card-grid): an edge tap on a FIELD must focus it,
+   and no pseudo-element can do that — a click lands on the wrapper, not
+   the input. So the drawn field box itself takes the 44px touch height;
+   the border/background grow with it, the label and help line do not.
+   Fields draw three ways (affix box, wrapper, or the bare input/select
+   trigger), so all three take the height. (App-chrome fields — the
+   composer, Settings — keep their compact look; they live outside .card-grid.) */
+.card-grid .input-group,
+.card-grid .input__wrapper,
+.card-grid .input,
+.card-grid .textarea,
+.card-grid .select__trigger {
+  min-height: 44px;
+}
+/* A checkbox's pressable target is its whole label line, which the app's
+   own forms space 16px apart: a centered 44px square (12px of slack each
+   way) stays clear of the neighbours and needs no pixels of its own —
+   so the control row keeps its exact look and only the hit area grows. */
+.card-grid .checkbox__content {
+  position: relative;
+}
+.card-grid .checkbox__content::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: max(100%, 44px);
+  height: max(100%, 44px);
+  translate: -50% -50%;
+}
+
+/* ----------------------------- error details ------------------------------
+ * A banner says one sentence in the user's language; the raw provider/HTTP
+ * wording waits behind the disclosure (components.tsx ErrorDetails). */
+.error-details-toggle {
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.error-details-toggle:hover {
+  color: var(--foreground);
+}
+.error-details-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 .pager-strip .pagination__content {
   gap: 16px;
