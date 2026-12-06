@@ -3,6 +3,7 @@ import { Button, Card, Chip, Label, Spinner, TextArea, TextField, Tooltip } from
 import { createAdapter, needsApiKey, type ChatMessage, type LLMConfig } from '@core/llm'
 import { formatAnswers, runMakerTurn, type MakerQuestion, type MakerStep } from '@core/maker/maker'
 import { Alert } from '@core/ui/components'
+import type { BannerError } from '../llmError'
 import { Icon } from '@core/ui/icons'
 import { t } from '../i18n'
 import { saveDominoFile, DominoSaveError } from '../exportDomino'
@@ -57,7 +58,7 @@ export function Maker({
   const [answers, setAnswers] = useState<Record<string, string>>({})
   const [rounds, setRounds] = useState<Round[]>([])
   const [refine, setRefine] = useState('')
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<BannerError | null>(null)
   const [copied, setCopied] = useState(false)
   const history = useRef<ChatMessage[]>([])
   const run = useRef(0)
@@ -87,7 +88,7 @@ export function Maker({
         setRefine('')
         setPhase({ kind: 'result', step: result })
       } else {
-        setError(result.message)
+        setError({ message: result.message })
         setPhase(
           history.current.some((m) => m.role === 'assistant')
             ? { kind: 'failed' }
@@ -96,7 +97,7 @@ export function Maker({
       }
     } catch (err) {
       if (run.current !== mine) return
-      setError((err as Error).message)
+      setError({ message: (err as Error).message })
       setPhase(
         history.current.some((m) => m.role === 'assistant')
           ? { kind: 'failed' }
@@ -135,8 +136,8 @@ export function Maker({
     void saveDominoFile(name, content).catch((err: unknown) =>
       setError(
         err instanceof DominoSaveError && err.phase === 'share'
-          ? t('maker.shareFail', { msg: err.reason })
-          : t('maker.saveFail')
+          ? { message: t('maker.shareFail'), detail: err.reason }
+          : { message: t('maker.saveFail') }
       )
     )
   }
@@ -147,7 +148,7 @@ export function Maker({
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
     } catch {
-      setError(t('maker.clipboardFail'))
+      setError({ message: t('maker.clipboardFail') })
     }
   }
 
@@ -195,7 +196,8 @@ export function Maker({
         <Alert
           variant="danger"
           title={t('maker.failTitle')}
-          message={error}
+          message={error.message}
+          details={error.detail}
           onClose={() => setError(null)}
         />
       ) : null}

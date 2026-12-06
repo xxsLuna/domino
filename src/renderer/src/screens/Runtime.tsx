@@ -228,6 +228,7 @@ import { getCachedText } from '@core/session/registry'
 import { isModalPresentation } from '@core/ui/presentation'
 import { loadDominoText, type LoadedDomino } from '../loadDomino'
 import { humanFetchError, humanLlmError, type BannerError } from '../llmError'
+import { AlertDialogModal, ModalDialog } from '../dialogModal'
 import { useBackHandler } from '../backStack'
 import { dominoSaveFailureMessage, saveDominoFile } from '../exportDomino'
 import { buildAppExport } from '../exportEmbed'
@@ -3518,14 +3519,19 @@ export function Runtime({
         // A refused backend address gets the sentence the policy module wrote,
         // not a raw network error the user can't read — and the same goes for
         // a transport failure ("Failed to fetch" is not a user-facing verb).
-        setError({
-          message:
-            err instanceof TargetBlockedError
-              ? t('net.blockedTarget', { url: err.target, why: err.why })
-              : t('rt.loginFail', {
-                  msg: humanFetchError(err, domino.auth.loginEndpoint ?? '', t) ?? String((err as Error).message)
-                })
-        })
+        // The endpoint's own reason stays in the collapsed detail line.
+        setError(
+          err instanceof TargetBlockedError
+            ? {
+                message: t('net.blockedTarget', { url: err.target }),
+                detail: err.why
+              }
+            : {
+                message:
+                  humanFetchError(err, domino.auth.loginEndpoint ?? '', t) ?? t('rt.loginFail'),
+                detail: String((err as Error).message ?? err)
+              }
+        )
       }
     },
     [domino, enterAuthState, runUserTurn, storage]
@@ -4760,7 +4766,9 @@ export function Runtime({
         await navigator.clipboard.writeText(link)
         armResultToast({ kind: 'notice', text: t('rt.shareDone'), target: null }, 5_000)
       } catch (err) {
-        setError({ message: t('rt.shareFail', { msg: (err as Error).message }) })
+        // The clipboard's refusal (a permission error, usually) is technical
+        // detail; the sentence above it stays in the user's language.
+        setError({ message: t('rt.shareFail'), detail: String((err as Error).message ?? err) })
       }
     })()
   }, [armResultToast, loaded, storage])
@@ -4810,9 +4818,10 @@ export function Runtime({
           await downloadDomino(out, '-app')
         } catch (err) {
           // Which step failed decides the message: a save-step failure says
-          // write or share; anything else here is the source itself, and the
-          // "original source is unavailable" line stays reserved for that.
-          setError({ message: dominoSaveFailureMessage(err, t) ?? t('rt.exportFail') })
+          // write or share (its plugin reason in the detail line); anything
+          // else here is the source itself, and the "original source is
+          // unavailable" line stays reserved for that.
+          setError(dominoSaveFailureMessage(err, t) ?? { message: t('rt.exportFail') })
         }
       })()
     },
@@ -5410,7 +5419,7 @@ export function Runtime({
               isIconOnly
               size="sm"
               variant="ghost"
-              className="app-bar-overflow phone-only"
+              className="app-bar-overflow phone-only hit-44"
               aria-label={t(BAR_OVERFLOW_MENU_KEY)}
             >
               <Icon name="more" size={18} />
@@ -5647,7 +5656,7 @@ export function Runtime({
         variant="blur"
       >
         <Modal.Container size="sm" placement="center">
-          <Modal.Dialog aria-label={t('rt.editTitle')}>
+          <ModalDialog aria-label={t('rt.editTitle')}>
             <Modal.CloseTrigger aria-label={t('common.close')} />
             <Modal.Header>
               <Modal.Heading>{t('rt.editTitle')}</Modal.Heading>
@@ -5676,7 +5685,7 @@ export function Runtime({
                 {t('rt.editSubmit')}
               </Button>
             </Modal.Footer>
-          </Modal.Dialog>
+          </ModalDialog>
         </Modal.Container>
       </Modal.Backdrop>
 
@@ -5689,7 +5698,7 @@ export function Runtime({
         }}
       >
         <AlertDialog.Container size="sm" placement="center">
-          <AlertDialog.Dialog>
+          <AlertDialogModal>
             <AlertDialog.Header>
               <AlertDialog.Icon status="warning" />
               <AlertDialog.Heading>{t('rt.rebuildTitle')}</AlertDialog.Heading>
@@ -5714,7 +5723,7 @@ export function Runtime({
                 {t('rt.rebuildGo')}
               </Button>
             </AlertDialog.Footer>
-          </AlertDialog.Dialog>
+          </AlertDialogModal>
         </AlertDialog.Container>
       </AlertDialog.Backdrop>
 
@@ -5728,7 +5737,7 @@ export function Runtime({
         variant="blur"
       >
         <Modal.Container size="sm" placement="center">
-          <Modal.Dialog aria-label={t('rt.export')}>
+          <ModalDialog aria-label={t('rt.export')}>
             <Modal.CloseTrigger aria-label={t('common.close')} />
             <Modal.Header>
               <Modal.Heading>{t('rt.exportTitle')}</Modal.Heading>
@@ -5749,7 +5758,7 @@ export function Runtime({
                 <span>{t('rt.exportAppDesc', { n: currentSpec?.pages.length ?? 0 })}</span>
               </button>
             </Modal.Body>
-          </Modal.Dialog>
+          </ModalDialog>
         </Modal.Container>
       </Modal.Backdrop>
 
@@ -5763,7 +5772,7 @@ export function Runtime({
         variant="blur"
       >
         <Modal.Container size="md" placement="center" scroll="inside">
-          <Modal.Dialog aria-label={t('rt.diagnostics')}>
+          <ModalDialog aria-label={t('rt.diagnostics')}>
             <Modal.CloseTrigger aria-label={t('common.close')} />
             <Modal.Header>
               <Modal.Heading>{t('rt.diagnostics')}</Modal.Heading>
@@ -5778,7 +5787,7 @@ export function Runtime({
                 ))}
               </ul>
             </Modal.Body>
-          </Modal.Dialog>
+          </ModalDialog>
         </Modal.Container>
       </Modal.Backdrop>
 
@@ -5792,7 +5801,7 @@ export function Runtime({
         variant="blur"
       >
         <Modal.Container size="sm" placement="top" scroll="inside">
-          <Modal.Dialog aria-label={t('rt.palette')}>
+          <ModalDialog aria-label={t('rt.palette')}>
             <Modal.CloseTrigger aria-label={t('common.close')} />
             <Modal.Body className="flex flex-col gap-2">
               <input
@@ -5840,7 +5849,7 @@ export function Runtime({
                 )}
               </ul>
             </Modal.Body>
-          </Modal.Dialog>
+          </ModalDialog>
         </Modal.Container>
       </Modal.Backdrop>
 
@@ -5858,7 +5867,7 @@ export function Runtime({
           }}
         >
           <Modal.Container size="lg" placement={sheetWide ? 'center' : 'bottom'} scroll="inside">
-            <Modal.Dialog aria-label={shownPage.name}>
+            <ModalDialog aria-label={shownPage.name}>
               <Modal.CloseTrigger aria-label={t('common.close')} />
               <Modal.Header>
                 <Modal.Heading>{shownPage.name}</Modal.Heading>
@@ -5882,7 +5891,7 @@ export function Runtime({
                   />
                 </ErrorBoundary>
               </Modal.Body>
-            </Modal.Dialog>
+            </ModalDialog>
           </Modal.Container>
         </Modal.Backdrop>
       ) : null}
@@ -6115,8 +6124,15 @@ export function Runtime({
       />
 
       {/* Right-side screen history: every settled moment; click restores it.
-          While open it is a modal dialog: labelled by its title, focus trapped
-          inside, Escape/scrim/back close it, scrim dims and locks the page. */}
+          While open it IS a modal dialog (0.5.5 review, item 2 — the audit's
+          "aria-modal with no backdrop" did not reproduce on 4a5c141: the
+          scrim is here, dimming the full viewport, PR A put it in). The two
+          options were (a) side panel — drop aria-modal, keep the page live —
+          or (b) modal — own the backdrop. It stays modal because the UX
+          already is: opening dims and scroll-locks the page, traps focus,
+          closes on Escape/scrim/back, and restores focus to the trigger.
+          A "panel" that refuses the background would lie to a screen reader;
+          aria-modal matching a real scrim + trap is the honest pair. */}
       {historyOpen ? (
         <div className="history-scrim" aria-hidden onClick={() => setHistoryOpen(false)} />
       ) : null}
@@ -6236,7 +6252,10 @@ function BarButton({
         aria-label={label}
         onPress={onPress}
         isDisabled={isDisabled}
-        className={className}
+        // `.hit-44`: the bar stays its compact self, but every icon button
+        // answers taps as a 44×44 target (the actions row's 12px gap keeps
+        // two neighbours' enlarged squares from reaching into each other).
+        className={className ? `${className} hit-44` : 'hit-44'}
       >
         <Icon name={icon} size={18} />
       </Button>

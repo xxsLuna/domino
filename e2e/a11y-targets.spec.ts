@@ -8,6 +8,13 @@ import { login, openExample, seedMockLlm } from './helpers'
  * stay HeroUI-sized on purpose — only the hit area grows.
  */
 
+/** The drawn box, asserted present (viewport-visible elements always have one). */
+async function boxOf(el: Locator): Promise<{ x: number; y: number; width: number; height: number }> {
+  const b = await el.boundingBox()
+  if (!b) throw new Error('element has no bounding box (not visible?)')
+  return b
+}
+
 /** Every one of the eight points 21px off-center (corners + edge midpoints of
  *  a 44×44 square) must resolve to the button. 21, not 22: inside the square,
  *  off its boundary pixel. */
@@ -123,6 +130,98 @@ test.describe('44px targets, localized closes, a save you can hear', () => {
     await page.getByLabel('domino URL').fill('http://127.0.0.1:8790/app.domino')
     await page.getByRole('button', { name: '열기' }).click()
     await expect(page.getByText('서버에 연결할 수 없습니다')).toBeVisible({ timeout: 10_000 })
-    await expect(page.locator('body')).not.toContainText('Failed to fetch')
+    // The engine's bare words are no longer part of the visible sentence —
+    // they wait, collapsed, under the details disclosure (0.5.5 review).
+    const toggle = page.locator('[role="alert"]').getByRole('button', { name: '상세 보기' })
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    const detail = page.locator(`[id="${await toggle.getAttribute('aria-controls')}"]`)
+    await expect(detail).toBeHidden()
+    await expect(detail).toContainText('Failed to fetch')
+  })
+
+  // 0.5.5 review, item 1: the surfaces still drawing HeroUI-compact.
+  test('every app-bar icon answers taps as 44px while drawing 32', async ({ page }) => {
+    await seedMockLlm(page)
+    await openExample(page)
+    await login(page)
+    const buttons = page.locator('.app-bar-actions button')
+    expect(await buttons.count()).toBeGreaterThanOrEqual(3)
+    for (const btn of await buttons.all()) {
+      if (!(await btn.isVisible())) continue // the phone-only ⋯ hides on desktop
+      const box = await boxOf(btn)
+      expect(box.height, 'the bar keeps its compact look').toBeLessThan(44)
+      expect(await hitsAt44(btn)).toBe(true)
+    }
+  })
+
+  test('a dialog close X answers taps as 44px while drawing 24', async ({ page }) => {
+    await seedMockLlm(page)
+    await openExample(page)
+    await login(page)
+    await page.getByRole('button', { name: 'domino 내보내기' }).first().click()
+    const close = page.locator('[role="dialog"] .modal__close-trigger')
+    await expect(close).toBeVisible()
+    const box = await boxOf(close)
+    expect(box.height, 'the X keeps its drawn size').toBeLessThan(44)
+    expect(await hitsAt44(close)).toBe(true)
+    // And the square stays inside the dialog: the corner is the dialog's own
+    // padding, so the growth steals nothing from any other target.
+  })
+
+  test('a checkbox row answers taps across 44px without redrawing', async ({ page }) => {
+    await seedMockLlm(page)
+    await openExample(page) // the sample app's login screen carries one
+    const label = page.locator('.card-grid label.checkbox__content').first()
+    await expect(label).toBeVisible()
+    const box = await boxOf(label)
+    expect(box.height, 'the row keeps its drawn height').toBeLessThan(44)
+    expect(await hitsAt44(label)).toBe(true)
+  })
+
+  test('a generated form field focuses from a tap at its 44px height', async ({ page }) => {
+    await seedMockLlm(page)
+    await openExample(page)
+    await login(page)
+    await page.getByRole('button', { name: /^Leads/ }).click()
+    await expect(page.getByRole('heading', { name: 'Leads', exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'New lead' }).first().click()
+    const name = page.getByLabel('Full name')
+    await expect(name).toBeVisible()
+    // The drawn field box IS ≥44 high (a pseudo-element cannot focus a field).
+    // Generated fields draw as an affix box, a wrapper, or the input itself.
+    const fieldBox = await name.evaluate((n) => {
+      const box = n.closest('.input-group, .input__wrapper') ?? n
+      const r = box.getBoundingClientRect()
+      return { x: r.x, y: r.y, width: r.width, height: r.height }
+    })
+    expect(fieldBox.height).toBeGreaterThanOrEqual(44)
+    // An edge tap focuses it: a point 20px above the center of the field box.
+    await page.mouse.click(fieldBox.x + fieldBox.width / 2, fieldBox.y + fieldBox.height / 2 - 20)
+    await expect(name).toBeFocused()
+  })
+})
+
+test.describe('44px targets on the phone', () => {
+  test.use({ viewport: { width: 390, height: 844 }, colorScheme: 'dark' })
+
+  test('the overflow button and its menu rows are 44-wide targets', async ({ page }) => {
+    await seedMockLlm(page)
+    await openExample(page)
+    await login(page)
+    const overflow = page.getByRole('button', { name: '더보기 메뉴' })
+    await expect(overflow).toBeVisible()
+    expect(await hitsAt44(overflow)).toBe(true)
+
+    await overflow.click()
+    const items = page.locator('.menu-item')
+    await expect(items.first()).toBeVisible()
+    await page.waitForTimeout(250) // the 140ms flyout briefly reports short boxes
+    // Stacked rows take the touch height FOR REAL (a pseudo square would
+    // land under the neighbouring row).
+    for (const item of await items.all()) {
+      const box = await boxOf(item)
+      expect(box.height, 'menu row height').toBeGreaterThanOrEqual(44)
+      expect(box.width).toBeGreaterThanOrEqual(44)
+    }
   })
 })

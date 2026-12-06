@@ -64,11 +64,19 @@ export interface LoadedOpenConsent extends OpenGateResult {
 }
 
 export class DominoLoadError extends Error {
+  /**
+   * The technical second line (provider/HTTP wording, transport message):
+   * never part of the user-facing phrase, shown only inside the banner's
+   * collapsed details.
+   */
+  readonly detail?: string
   constructor(
     message: string,
-    public readonly diagnostics: ParseError[] = []
+    public readonly diagnostics: ParseError[] = [],
+    detail?: string
   ) {
     super(message)
+    this.detail = detail
   }
 }
 
@@ -120,7 +128,12 @@ async function loadUrl(raw: string): Promise<string> {
     // Electron's privileged scheme handle it natively.
     if (isElectron()) {
       const res = await fetch(url, { signal: AbortSignal.timeout(30_000) })
-      if (!res.ok) throw new DominoLoadError(t('load.protoFail', { status: res.status }))
+      if (!res.ok)
+        throw new DominoLoadError(
+          t('load.serverReject'),
+          [],
+          t('load.protoFail', { status: res.status })
+        )
       const text = await readTextCapped(res, MAX_DOMINO_CHARS)
       if (text.length >= MAX_DOMINO_CHARS) {
         throw new DominoLoadError(t('load.tooBig', { max: MAX_DOMINO_CHARS }))
@@ -161,7 +174,7 @@ async function loadNativeDocument(url: string): Promise<string> {
     if (msg.includes('TOO_BIG')) {
       throw new DominoLoadError(t('load.tooBigUrl', { max: MAX_DOMINO_CHARS, url }))
     }
-    throw new DominoLoadError(t('load.docFail', { msg }))
+    throw new DominoLoadError(t('load.docFail'), [], msg)
   }
   if (!DOMINO_NAME.test(doc.name)) {
     throw new DominoLoadError(t('load.notDomino', { name: doc.name }))
@@ -191,20 +204,26 @@ async function fetchRemote(url: string): Promise<string> {
         ? t('net.httpBlocked')
         : /is not a valid absolute URL/i.test(err.why)
           ? t('load.badUrl', { url: err.target })
-          : t('net.blockedTarget', { url: err.target, why: err.why })
-      throw new DominoLoadError(shown)
+          : t('net.blockedTarget', { url: err.target })
+      // The policy's own reason (host class, credential rule…) is developer
+      // detail: readable under the banner, never inside the sentence.
+      throw new DominoLoadError(shown, [], err.why)
     }
     // A transport failure's own words ("Failed to fetch") are developer
     // detail; the user gets the sentence that names the fix.
     const mapped = humanFetchError(err, url, t)
     if (mapped) {
       console.error('[domino] request failed:', url, err)
-      throw new DominoLoadError(mapped)
+      throw new DominoLoadError(mapped, [], String((err as Error).message ?? err))
     }
-    throw new DominoLoadError(t('load.reqFail', { msg: (err as Error).message }))
+    throw new DominoLoadError(t('load.reqFail'), [], (err as Error).message)
   }
   if (!res.ok)
-    throw new DominoLoadError(t('load.httpFail', { status: res.status, text: res.statusText, url }))
+    throw new DominoLoadError(
+      t('load.serverReject'),
+      [],
+      t('load.httpFail', { status: res.status, text: res.statusText, url })
+    )
   const text = await readTextCapped(res, MAX_DOMINO_CHARS)
   if (text.length >= MAX_DOMINO_CHARS) {
     throw new DominoLoadError(t('load.tooBigUrl', { max: MAX_DOMINO_CHARS, url }))
@@ -288,9 +307,12 @@ export async function loadAndParse(source: DominoSource): Promise<LoadedDomino> 
       ...shown.map((e) => t('load.parseLine', { line: e.line, msg: e.message })),
       ...(result.errors.length > shown.length ? [t('load.parseMore', { n: result.errors.length - shown.length })] : [])
     ].join('\n')
+    // The phrase says the file is unparseable; the per-line findings — the
+    // parser's own wording — open under it as the technical line.
     throw new DominoLoadError(
-      `${t('load.parseFail', { name: '.domino', detail: detail || '' })}`,
-      result.errors
+      t('load.parseFailShort'),
+      result.errors,
+      t('load.parseFail', { name: '.domino', detail })
     )
   }
   await putCachedText(storage, source, text)
@@ -309,7 +331,12 @@ export function parseLoaded(text: string, source: DominoSource): LoadedDomino | 
   if (!result.ok || !result.domino) return null
   // The file opens only if its own backend is a place this app may talk to.
   const blocked = blockedBackend(result.domino.api.baseUrl)
-  if (blocked) throw new DominoLoadError(t('net.blockedTarget', blocked))
+  if (blocked)
+    throw new DominoLoadError(
+      t('net.blockedTarget', { url: blocked.url }),
+      [],
+      blocked.why
+    )
   return {
     domino: result.domino,
     source,

@@ -6,6 +6,7 @@ import { Alert } from '@core/ui/components'
 import { Icon } from '@core/ui/icons'
 import { DEMO_DOMINO_TEXT } from '../demoDomino'
 import { DominoLoadError, loadAndParse, type LoadedDomino } from '../loadDomino'
+import type { BannerError } from '../llmError'
 import { getStorage } from '../platform'
 import { t } from '../i18n'
 
@@ -30,7 +31,7 @@ export function Welcome({
   const storage = getStorage()
   const [url, setUrl] = useState('')
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<BannerError | null>(null)
   const [recents, setRecents] = useState<RecentEntry[]>([])
   const fileInput = useRef<HTMLInputElement>(null)
 
@@ -58,7 +59,11 @@ export function Welcome({
     } catch (err) {
       // A consent Cancel is an answer, not a failure: the banner stays quiet.
       if (err instanceof OpenCancelledError) return
-      setError(err instanceof DominoLoadError ? err.message : (err as Error).message)
+      setError(
+        err instanceof DominoLoadError
+          ? { message: err.message, detail: err.detail }
+          : { message: (err as Error).message }
+      )
     } finally {
       setBusy(false)
     }
@@ -76,18 +81,18 @@ export function Welcome({
       const text = await file.text()
       await open({ type: 'text', text })
     } catch (err) {
-      setError((err as Error).message)
+      setError({ message: (err as Error).message })
     }
   }
 
   const reopen = (entry: RecentEntry): void => {
     void (async () => {
       if (entry.source.type === 'file' && entry.source.text === undefined && !window.dominoBridge) {
-        setError(t('welcome.fileGone'))
+        setError({ message: t('welcome.fileGone') })
         return
       }
       await open(entry.source)
-    })().catch((err) => setError((err as Error).message))
+    })().catch((err) => setError({ message: (err as Error).message }))
   }
 
   return (
@@ -186,7 +191,8 @@ export function Welcome({
             <Alert
               variant="danger"
               title={t('welcome.errTitle')}
-              message={error}
+              message={error.message}
+              details={error.detail}
               onClose={() => setError(null)}
             />
           ) : null}

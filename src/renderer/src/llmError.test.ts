@@ -35,9 +35,10 @@ describe('humanLlmError', () => {
   })
 
   it('keeps a 5xx provider paragraph as the secondary detail', () => {
+    // The status lives in the detail line, never in the user's sentence.
     expect(humanLlmError('LLM request failed: 503 Service Unavailable — upstream busy', t)).toEqual(
       {
-        message: 'rt.errServer {"status":503}',
+        message: 'rt.errServer',
         detail: 'LLM request failed: 503 Service Unavailable — upstream busy'
       }
     )
@@ -45,8 +46,9 @@ describe('humanLlmError', () => {
 
   it('uses the status carried by the error when the message lacks it', () => {
     const out = humanLlmError('LLM request failed: overloaded_error — Overloaded', t, 529)
-    expect(out.message).toBe('rt.errServer {"status":529}')
-    expect(out.detail).toBe('LLM request failed: overloaded_error — Overloaded')
+    expect(out.message).toBe('rt.errServer')
+    // The raw text lost its code, so the code is written into the detail line.
+    expect(out.detail).toBe('HTTP 529 — LLM request failed: overloaded_error — Overloaded')
   })
 
   it('maps auth and rate limits without a detail row', () => {

@@ -37,7 +37,12 @@ export function humanLlmError(
   // it is visible even when the caller could not carry the error object.
   const httpStatus = status ?? Number(/LLM request failed: (\d{3})\b/.exec(raw)?.[1])
   if (Number.isFinite(httpStatus) && httpStatus >= 500) {
-    return { message: t('rt.errServer', { status: httpStatus }), detail: raw }
+    // The sentence promises no code; the code belongs to the detail line,
+    // so it is written there even when the caller's raw text lost it.
+    const shown = new RegExp(`\\b${httpStatus}\\b`).test(raw)
+      ? raw
+      : `HTTP ${httpStatus} — ${raw}`
+    return { message: t('rt.errServer'), detail: shown }
   }
   if (/^LLM request failed:/.test(raw)) return { message: t('rt.errLlmGeneric'), detail: raw }
   return { message: raw }

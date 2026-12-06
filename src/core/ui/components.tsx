@@ -2152,9 +2152,7 @@ export function Alert({
             <HAlert.Title>{text(message)}</HAlert.Title>
           )
         ) : null}
-        {details ? (
-          <p className="mt-1 max-w-prose break-words text-xs opacity-70">{text(details)}</p>
-        ) : null}
+        {details ? <ErrorDetails text={text(details)} /> : null}
         {action ? (
           <div className="mt-2 flex justify-end">
             <HButton
@@ -2171,6 +2169,39 @@ export function Alert({
         <CloseButton aria-label={translate('common.close')} onPress={onClose} />
       ) : null}
     </HAlert>
+  )
+}
+
+/**
+ * The collapsed secondary line of an error surface: the user-facing phrase
+ * always shows, the raw technical text (provider prose, HTTP status) waits
+ * behind an explicit disclosure. Collapsed by default and driven by
+ * aria-expanded — a screen reader meeting the alert reads the phrase alone;
+ * the raw words enter the announcement only when the user opens them.
+ * Exported for the non-Alert error spots (Settings, update chip, graph).
+ */
+export function ErrorDetails({ text: body }: { text: string }): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  const id = useId()
+  return (
+    <div className="mt-1 max-w-prose">
+      <button
+        type="button"
+        className="error-details-toggle"
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={() => setOpen((v) => !v)}
+      >
+        {translate(open ? 'ui.hideDetails' : 'ui.details')}
+      </button>
+      <p
+        id={id}
+        hidden={!open}
+        className="error-details-body mt-1 break-words font-mono text-xs opacity-70"
+      >
+        {body}
+      </p>
+    </div>
   )
 }
 
