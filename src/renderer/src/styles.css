@@ -50,11 +50,35 @@
   --sal: var(--safe-area-inset-left, env(safe-area-inset-left, 0px));
   --sar: var(--safe-area-inset-right, env(safe-area-inset-right, 0px));
   /* HeroUI sizes its overlays (modal/sheet/alert-dialog backdrops and
-     containers) against this variable and caps dialogs by it. Undeclared it
-     resolves to nothing and every overlay height falls back to auto, so a
-     tall dialog grows past both screen edges. dvh tracks the visual
-     viewport: when the Android keyboard opens, the cap shrinks with it. */
-  --visual-viewport-height: 100dvh;
+     containers) against these variables and caps dialogs by them. Undeclared
+     they resolve to nothing, every overlay height falls back to auto, and a
+     tall dialog grows past both screen edges with no bounded scroll area.
+     100vh is the fallback an older WebView always understands; where 100dvh
+     exists it tracks the visual viewport (the soft keyboard shrinks it), and
+     viewport.ts writes the measured px value over both after every resize or
+     rotation. The width feeds the backdrop so a rotation whose layout
+     viewport is still the previous orientation cannot centre the dialog off
+     screen. */
+  --visual-viewport-height: 100vh;
+  --visual-viewport-width: 100vw;
+  /* The overlay's own gutter, shared by the padded box and the dialog cap so
+     "max-height = viewport − margins" stays exact. */
+  --overlay-gutter-top: max(
+    var(--sat),
+    min(calc(1rem + var(--sat)), calc(var(--visual-viewport-height) * 0.15))
+  );
+  --overlay-gutter-bottom: max(
+    var(--sab),
+    min(calc(1rem + var(--sab)), calc(var(--visual-viewport-height) * 0.15))
+  );
+  --overlay-gutter-left: calc(1rem + var(--sal));
+  --overlay-gutter-right: calc(1rem + var(--sar));
+}
+
+@supports (height: 100dvh) {
+  :root {
+    --visual-viewport-height: 100dvh;
+  }
 }
 
 /* ---------------------------- overlays (modals) ----------------------------
@@ -80,38 +104,76 @@
  * viewports, so those keep their exact look. */
 .modal__container,
 .alert-dialog__container {
-  padding: max(var(--sat), min(calc(1rem + var(--sat)), calc(var(--visual-viewport-height) * 0.15)))
-    calc(1rem + var(--sar))
-    max(var(--sab), min(calc(1rem + var(--sab)), calc(var(--visual-viewport-height) * 0.15)))
-    calc(1rem + var(--sal));
+  padding: var(--overlay-gutter-top) var(--overlay-gutter-right) var(--overlay-gutter-bottom)
+    var(--overlay-gutter-left);
 }
 @media (min-width: 640px) {
   /* the library's wide gutter (sm:p-10), plus any insets (never zero on a
      notched desktop display, 0px in practice on a normal one) */
-  .modal__container,
-  .alert-dialog__container {
-    padding: max(
-        var(--sat),
-        min(calc(2.5rem + var(--sat)), calc(var(--visual-viewport-height) * 0.15))
-      )
-      calc(2.5rem + var(--sar))
-      max(
-        var(--sab),
-        min(calc(2.5rem + var(--sab)), calc(var(--visual-viewport-height) * 0.15))
-      )
-      calc(2.5rem + var(--sal));
+  :root {
+    --overlay-gutter-top: max(
+      var(--sat),
+      min(calc(2.5rem + var(--sat)), calc(var(--visual-viewport-height) * 0.15))
+    );
+    --overlay-gutter-bottom: max(
+      var(--sab),
+      min(calc(2.5rem + var(--sab)), calc(var(--visual-viewport-height) * 0.15))
+    );
+    --overlay-gutter-left: calc(2.5rem + var(--sal));
+    --overlay-gutter-right: calc(2.5rem + var(--sar));
   }
+}
+/* viewport.ts mirrors the same two breakpoints as data attributes. A WebView
+   can keep evaluating @media against the previous rotation for a while (and
+   on some Samsung builds until the page restarts); these rules outrank the
+   media blocks, so the overlay is always laid out for the measured screen. */
+:root[data-vp-wide='true'] {
+  --overlay-gutter-top: max(
+    var(--sat),
+    min(calc(2.5rem + var(--sat)), calc(var(--visual-viewport-height) * 0.15))
+  );
+  --overlay-gutter-bottom: max(
+    var(--sab),
+    min(calc(2.5rem + var(--sab)), calc(var(--visual-viewport-height) * 0.15))
+  );
+  --overlay-gutter-left: calc(2.5rem + var(--sal));
+  --overlay-gutter-right: calc(2.5rem + var(--sar));
+}
+:root[data-vp-wide='false'] {
+  --overlay-gutter-top: max(
+    var(--sat),
+    min(calc(1rem + var(--sat)), calc(var(--visual-viewport-height) * 0.15))
+  );
+  --overlay-gutter-bottom: max(
+    var(--sab),
+    min(calc(1rem + var(--sab)), calc(var(--visual-viewport-height) * 0.15))
+  );
+  --overlay-gutter-left: calc(1rem + var(--sal));
+  --overlay-gutter-right: calc(1rem + var(--sar));
 }
 /* Edge-to-edge variants trade the gutter for the insets alone — doubled class
    so this outranks the wide-screen rule above, which a media query cannot. */
 .modal__container.modal__container--full {
   padding: var(--sat) var(--sar) var(--sab) var(--sal);
 }
-/* A dialog never collapses: even if insets alone crowd the box to nothing,
-   it keeps a tappable card and scrolls its own body (the backdrop above keeps
-   the page behind inert, and dismissal restores input as usual). */
+/* The backdrop covers the MEASURED viewport, not a layout viewport that may
+   still be the previous orientation: `inset: 0` keeps the origin, the width
+   and height keep it on screen while the WebView catches up. */
+.modal__backdrop,
+.alert-dialog__backdrop {
+  width: var(--visual-viewport-width, 100vw);
+  height: var(--visual-viewport-height, 100vh);
+}
+/* max-height = the measured viewport minus the overlay's own vertical
+   margins, and the body (not the page) carries the scroll. The min-height
+   floor keeps a real card even when insets alone crowd the box to nothing —
+   the backdrop above keeps the page behind inert, and dismissal restores
+   input as usual. */
 .modal__dialog--scroll-inside,
 .alert-dialog__dialog {
+  max-height: calc(
+    var(--visual-viewport-height) - var(--overlay-gutter-top) - var(--overlay-gutter-bottom)
+  );
   min-height: min(140px, calc(var(--visual-viewport-height) - var(--sat) - var(--sab)));
 }
 /* Low viewports (landscape phones, keyboard up): trade the dialog's own
@@ -137,6 +199,41 @@
     scrollbar-width: thin;
     scrollbar-color: color-mix(in oklab, var(--muted) 55%, transparent) transparent;
   }
+}
+/* The measured mirror of the short breakpoint (see the wide mirror above). */
+:root[data-vp-short='true'] .modal__dialog,
+:root[data-vp-short='true'] .alert-dialog__dialog {
+  padding: 12px;
+}
+:root[data-vp-short='true'] .modal__dialog .modal__header,
+:root[data-vp-short='true'] .alert-dialog__dialog .alert-dialog__header {
+  padding: 0 0 6px;
+}
+:root[data-vp-short='true'] .modal__dialog .modal__footer,
+:root[data-vp-short='true'] .alert-dialog__dialog .alert-dialog__footer {
+  padding: 8px 0 0;
+}
+:root[data-vp-short='true'] .modal__body {
+  mask-image: linear-gradient(to bottom, black calc(100% - 24px), transparent);
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--muted) 55%, transparent) transparent;
+}
+/* And the other direction: a stale @media may still say "short" after the
+   screen grew; restore the normal frame so the body is not needlessly cut. */
+:root[data-vp-short='false'] .modal__dialog,
+:root[data-vp-short='false'] .alert-dialog__dialog {
+  padding: 24px;
+}
+:root[data-vp-short='false'] .modal__dialog .modal__header,
+:root[data-vp-short='false'] .alert-dialog__dialog .alert-dialog__header,
+:root[data-vp-short='false'] .modal__dialog .modal__footer,
+:root[data-vp-short='false'] .alert-dialog__dialog .alert-dialog__footer {
+  padding: 0;
+}
+:root[data-vp-short='false'] .modal__body {
+  mask-image: none;
+  scrollbar-width: auto;
+  scrollbar-color: auto;
 }
 
 /* Edge to edge: the app paints behind the status bar; content starts below it. */
