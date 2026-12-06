@@ -68,10 +68,12 @@ import { join } from 'node:path'
  *    read defers (the bytes stay; the first later read that opens them
  *    applies the removal), and a key this store has seen encrypted is never
  *    rewritten as plaintext while the cipher is away.
- * 4. The Linux/KDE rescue (`legacyDecrypt`) verifies the re-encrypted copy by
- *    decrypting it back before anything is replaced, and keeps the original
- *    bytes in `secure-store.pre-async.json` until a LATER run reads the new
- *    copy successfully. Any step failing leaves the original untouched.
+ * 4. Every ciphertext the store is about to persist — a plain write, a
+ *    key-rotation rewrite, or the Linux/KDE rescue (`legacyDecrypt`) — is
+ *    verified by DECRYPTING IT BACK (`encryptVerified`) before anything is
+ *    replaced, and the rescue additionally keeps the original bytes in
+ *    `secure-store.pre-async.json` until a LATER run reads the new copy
+ *    successfully. Any step failing leaves the original untouched.
  *    Electron 46 removes the sync API the rescue needs, so the 46 bump is
  *    gated on electron/electron#55760 being fixed.
  *
@@ -603,13 +605,27 @@ export class KvStore {
   /** Replace a secret's ciphertext with one the OS's current key produced. */
   private async reEncryptSecret(key: string, plain: string): Promise<void> {
     try {
-      this.secrets.set(key, await this.encode(plain))
+      this.secrets.set(key, await this.encryptVerified(plain))
       this.secretsDirty = true
     } catch (err) {
       // The old ciphertext still opens; keep it and say the rewrite failed.
       this.forgetCipherProbe()
       this.report(key, err, 're-encrypt')
     }
+  }
+
+  /**
+   * Encrypt AND prove it: the fresh ciphertext is decrypted back and must
+   * return the exact input. An OS cipher that hands back bytes it cannot open
+   * would otherwise write unreadable data over (or instead of) a value that
+   * worked — the round-trip is what makes a bad re-encryption a reported
+   * failure instead of a loss.
+   */
+  private async encryptVerified(plain: string): Promise<string> {
+    const stored = await this.encode(plain)
+    const back = await this.opts.cipher.decrypt(stored)
+    if (back.plain !== plain) throw new Error('the re-encrypted copy does not read back')
+    return stored
   }
 
   /**
@@ -675,17 +691,14 @@ export class KvStore {
       return null
     }
     if (plain === null) return null
-    let fresh: string
-    let check: Decrypted
     try {
-      fresh = await this.encode(plain)
-      check = await this.opts.cipher.decrypt(fresh) // round-trip: the new copy must open
+      // Round-trip proof that the async path can open re-encrypted values;
+      // the copy that gets persisted is separately verified where it is
+      // written (reEncryptSecret / writeBulk), as encryption is not
+      // byte-deterministic across calls.
+      await this.encryptVerified(plain)
     } catch {
       this.forgetCipherProbe()
-      this.markUndecryptable(key, 'permanent')
-      return null
-    }
-    if (check.plain !== plain) {
       this.markUndecryptable(key, 'permanent')
       return null
     }
@@ -1162,7 +1175,7 @@ export class KvStore {
     for (const [key, value] of [...this.pendingSaves]) {
       try {
         if (isSecretKey(key)) {
-          this.secrets.set(key, await this.encode(value))
+          this.secrets.set(key, await this.encryptVerified(value))
           this.secretsDirty = true
           this.undecryptable.delete(key)
           this.lockedKeys.delete(key)
@@ -1249,7 +1262,7 @@ export class KvStore {
       // Holding the write keeps the value dirty: the next pass with a cipher
       // lands it, and the file on disk stays the intact older copy until then.
       if (await this.cipherAvailable()) {
-        body = { k: key, e: await this.opts.cipher.encrypt(value) }
+        body = { k: key, e: await this.encryptVerified(value) }
       } else if (this.everEncrypted.has(key)) {
         this.forgetCipherProbe()
         this.markUndecryptable(key, 'unavailable')

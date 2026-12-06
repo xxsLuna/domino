@@ -420,9 +420,16 @@ describe('KvStore', () => {
         temporarilyLocked: true,
         undecryptableKeys: []
       })
+      // A fresh instance during the outage reads the SAME original the earlier
+      // build wrote: locked (reported), not gone — and it opens again,
+      // untouched, once the keyring returns.
+      const witness = new KvStore({ dir, cipher: flaky, debounceMs: 5 })
+      expect(await witness.get('domino:llm-config')).toBeNull()
+      expect((await witness.keyStatus()).temporarilyLocked).toBe(true)
+      state.locked = false
+      expect(await witness.get('domino:llm-config')).toBe('{"apiKey":"old"}')
       // flush() retries the encryption once the lock is gone: no restart and
       // no re-typing, and the pending save clears.
-      state.locked = false
       await kv.flush()
       expect(kv.dirty).toBe(false)
       expect(await open().get('domino:llm-config')).toBe('{"apiKey":"new"}')
@@ -518,7 +525,7 @@ describe('KvStore', () => {
       const after = JSON.parse(await readFile(secure, 'utf-8')) as Record<string, string>
       expect(after['domino:llm-config']).toBe(gen(2, '{"apiKey":"k"}')) // rewritten on the new key
       expect(after['domino:llm-config']).not.toBe(before['domino:llm-config'])
-      expect(asks()).toBe(1) // the rewrite happens off the very read that was told
+      expect(asks()).toBe(2) // once on the old bytes, once as the round-trip proof of the new ones
     })
 
     it('re-encrypts a bulk value whose key the OS says has rotated', async () => {
@@ -570,8 +577,14 @@ describe('KvStore', () => {
       const dead: Cipher = {
         available: async () => true,
         encrypt: async (v) => enc(v),
-        decrypt: async () => {
-          throw new Error('Error while decrypting the ciphertext provided to safeStorage')
+        decrypt: async (s) => {
+          // A keyring from a moved machine: its OWN bytes open, the foreign
+          // ciphertext does not.
+          const text = Buffer.from(s, 'base64').toString()
+          if (!text.startsWith('enc:')) {
+            throw new Error('Error while decrypting the ciphertext provided to safeStorage')
+          }
+          return { plain: text.slice(4), reEncrypt: false }
         }
       }
       const stored = 'bW92ZWQtYm95b25kLWtleQ==' // a ciphertext from another machine
@@ -682,6 +695,35 @@ describe('KvStore', () => {
       expect(legacyCalls).toBe(1) // idempotent: the rescue ran exactly once
       // This run read the replacement, so the backup has nothing left to keep.
       await expect(readFile(join(dir, 'secure-store.pre-async.json'), 'utf-8')).rejects.toThrow()
+    })
+
+    it('keeps the old ciphertext when a rotation rewrite does not read back', async () => {
+      // The OS asked for a rewrite, but its own fresh bytes will not open.
+      // The store must refuse the swap: persisting unopenable bytes over a
+      // working ciphertext would turn a bad encrypt into a data loss.
+      let decrypts = 0
+      const stiff: Cipher = {
+        available: async () => true,
+        encrypt: async (v) => Buffer.from(`rot:${v}`).toString('base64'),
+        decrypt: async (s) => {
+          const text = Buffer.from(s, 'base64').toString()
+          if (text.startsWith('enc:')) {
+            if (++decrypts === 1) return { plain: text.slice(4), reEncrypt: true }
+            return { plain: text.slice(4), reEncrypt: false }
+          }
+          throw new Error('Error while decrypting the ciphertext provided to safeStorage')
+        }
+      }
+      const secure = join(dir, 'secure-store.json')
+      await writeFile(secure, JSON.stringify({ 'domino:llm-config': enc('k') }))
+      const errors: string[] = []
+      const kv = new KvStore({ dir, cipher: stiff, debounceMs: 5, onError: (k) => errors.push(k) })
+      expect(await kv.get('domino:llm-config')).toBe('k') // the value still serves
+      await kv.flush()
+      expect(errors).toContain('domino:llm-config') // the refused rewrite is reported
+      expect(
+        (JSON.parse(await readFile(secure, 'utf-8')) as Record<string, string>)['domino:llm-config']
+      ).toBe(enc('k')) // the old bytes survive the failed rewrite
     })
 
     it('a failed decrypt leaves the secure file byte-identical, hash before and after', async () => {
