@@ -41,7 +41,7 @@ test.describe('dialog semantics matrix (desktop)', () => {
     await page.getByRole('heading', { name: /Sign in to ExampleCRM/ }).waitFor({ timeout: 20_000 })
   })
 
-  test('export, the sheet, the page map and the rebuild ask all declare aria-modal', async ({
+  test('export, the sheet, the page map, settings and the rebuild ask all declare aria-modal', async ({
     page
   }) => {
     await seedMockLlm(page)
@@ -64,6 +64,22 @@ test.describe('dialog semantics matrix (desktop)', () => {
     await expect
       .poll(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label')))
       .toBe('domino 내보내기')
+
+    // The settings dialog — the same ModalDialog path, so the same claim.
+    await page.getByRole('button', { name: '설정', exact: true }).click()
+    const settings = page.getByRole('dialog', { name: '설정', exact: true })
+    await expect(settings).toBeVisible()
+    expect(await settings.evaluate(facts)).toEqual({
+      role: 'dialog',
+      ariaModal: 'true',
+      named: true
+    })
+    await expect(page.locator('.modal__backdrop')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(settings).toHaveCount(0)
+    await expect
+      .poll(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label')))
+      .toBe('설정')
 
     // A short-form sheet (a modal by definition: X/Escape/back closes it).
     await page.getByRole('button', { name: /^Leads/ }).click()

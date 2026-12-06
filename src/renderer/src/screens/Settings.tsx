@@ -51,6 +51,7 @@ import {
 } from '@core/session/storageAudit'
 import { ErrorDetails } from '@core/ui/components'
 import { Icon } from '@core/ui/icons'
+import { ModalDialog } from '../dialogModal'
 import type { BannerError } from '../llmError'
 import { getKeyStorageStatus, getStorage, isElectron, type KeyStorageStatus } from '../platform'
 import { t, useI18n, LANGUAGES, type LangPref } from '../i18n'
@@ -408,7 +409,7 @@ export function Settings({
   return (
     <Modal.Backdrop isOpen onOpenChange={(open) => !open && onClose()} variant="blur">
       <Modal.Container size="md" placement="auto" scroll="inside">
-        <Modal.Dialog aria-label={t('common.settings')}>
+        <ModalDialog aria-label={t('common.settings')}>
           <Modal.CloseTrigger aria-label={t('common.close')} />
           <Modal.Header>
             <Modal.Heading>{t('common.settings')}</Modal.Heading>
@@ -829,7 +830,7 @@ export function Settings({
               <Button onPress={() => void save()}>{t('set.save')}</Button>
             </div>
           </Modal.Footer>
-        </Modal.Dialog>
+        </ModalDialog>
       </Modal.Container>
     </Modal.Backdrop>
   )
