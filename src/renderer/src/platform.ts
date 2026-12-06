@@ -29,11 +29,16 @@ interface SecureStore {
  * Desktop secret-persistence status (mirrors `KeyStatus` in the main-process
  * kvStore). `encryptionAvailable: false` means a saved key is kept for this
  * session only; `unencryptedKeys` names keys an older build left on disk as
- * `plain:…` — readable, but not protected.
+ * `plain:…` — readable, but not protected; `undecryptableKeys` names stored
+ * values that will not open (they stay on disk untouched, and saving the key
+ * again replaces them); `temporarilyLocked` means the OS keyring is only locked
+ * or still starting, so those values are on hold and read again once it is back.
  */
 export interface KeyStorageStatus {
   encryptionAvailable: boolean
   unencryptedKeys: string[]
+  undecryptableKeys: string[]
+  temporarilyLocked: boolean
 }
 
 interface DominoBridge {

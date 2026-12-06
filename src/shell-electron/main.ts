@@ -19,7 +19,7 @@ import { fetchGuarded } from '@core/net/targets'
 import { DESKTOP_CSP } from '@core/security/csp'
 import { dominoProtocolResponse } from './dominoProtocol'
 import { checkForUpdate, installUpdate, RELEASES_URL, setBeforeExit } from './updater'
-import { KvStore } from './kvStore'
+import { KvStore, TransientCipherError, type Cipher } from './kvStore'
 import { dominoFileFromArgv } from './openFileArg'
 import { isExistingFile } from './existingFile'
 
@@ -129,6 +129,23 @@ function kvBudgetFromEnv(): number | undefined {
   if (!raw) return undefined
   const bytes = Number(raw)
   return Number.isFinite(bytes) && bytes > 0 ? bytes : undefined
+}
+
+/**
+ * Electron tells a locked or still-starting key provider apart from unreadable
+ * bytes only through the rejection text ("… is temporarily unavailable. Please
+ * try again.", "safeStorage cannot be used before app is ready"), and the
+ * difference decides whether the store may forget a value: locked is retried,
+ * unreadable is kept and reported. So the text is read exactly once, here, and
+ * handed on as a type.
+ */
+function asCipherFailure(err: unknown): unknown {
+  const message = err instanceof Error ? err.message : String(err)
+  const notYet =
+    message.includes('temporarily unavailable') ||
+    message.includes('before app is ready') ||
+    message.includes('unavailable on this system') // the probe flipped between asking and using
+  return notYet ? new TransientCipherError(message) : err
 }
 
 function createWindow(): void {
@@ -559,16 +576,55 @@ if (!gotLock) {
     // unusable (the store then keeps secrets session-only; see kvStore.set),
     // so the refusal path can be exercised without touching the real keychain.
     const keyringForcedOff = process.env['DOMINO_NO_KEYRING'] === '1'
+    // Electron 45 deprecated the synchronous safeStorage methods and 46 removes
+    // them; the async ones use the same per-platform keys, so ciphertext an
+    // older build wrote still opens here unchanged.
+    //
+    // `getSelectedStorageBackend()` answers only once the app is ready, and it
+    // names the secret store this process will use: `kwallet*` is the one where
+    // the async provider and the deprecated sync one read DIFFERENT entries, so
+    // only there is a legacy read worth offering.
+    const kwalletNeedsMigration =
+      process.platform === 'linux' &&
+      safeStorage.getSelectedStorageBackend().startsWith('kwallet') &&
+      typeof safeStorage.decryptString === 'function'
+    const cipher: Cipher = {
+      available: async () => !keyringForcedOff && (await safeStorage.isAsyncEncryptionAvailable()),
+      encrypt: async (value) => (await safeStorage.encryptStringAsync(value)).toString('base64'),
+      decrypt: async (stored) => {
+        try {
+          const got = await safeStorage.decryptStringAsync(Buffer.from(stored, 'base64'))
+          return { plain: got.result, reEncrypt: got.shouldReEncrypt }
+        } catch (err) {
+          throw asCipherFailure(err)
+        }
+      },
+      // KDE only: the async key provider reads `<app> Keys` while a
+      // sync-based build wrote `Chromium Keys`, so on that backend an older
+      // build's bytes need one sync read to move onto the async key. The
+      // store verifies the re-encrypted copy and keeps the original bytes in
+      // `secure-store.pre-async.json` until a later run reads the replacement.
+      // REVIEWED GATE: this line is what keeps KDE installs from silently
+      // losing their secrets, so the Electron 46 bump is gated on
+      // electron/electron#55760 being fixed (46 removes the sync API).
+      ...(kwalletNeedsMigration
+        ? {
+            legacyDecrypt: async (stored: string): Promise<string | null> => {
+              try {
+                return safeStorage.decryptString(Buffer.from(stored, 'base64')) // 46: remove after electron#55760 fixed
+              } catch {
+                return null // neither provider opens these bytes; the store keeps them anyway
+              }
+            }
+          }
+        : {})
+    }
     const kv = new KvStore({
       dir: app.getPath('userData'),
       // QA and power users can set another bulk-memory cap (bytes); unset →
       // the store's default (see DEFAULT_BULK_BUDGET_BYTES).
       maxBulkBytes: kvBudgetFromEnv(),
-      cipher: {
-        available: () => !keyringForcedOff && safeStorage.isEncryptionAvailable(),
-        encrypt: (value) => safeStorage.encryptString(value).toString('base64'),
-        decrypt: (stored) => safeStorage.decryptString(Buffer.from(stored, 'base64'))
-      },
+      cipher,
       // A failed write reaches every window: the renderer surfaces it.
       onError: (key, err) => {
         for (const win of BrowserWindow.getAllWindows()) {

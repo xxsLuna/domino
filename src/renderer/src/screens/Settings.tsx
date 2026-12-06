@@ -371,8 +371,10 @@ export function Settings({
 
   // One warning block, shown wherever a key is saved. Desktop only (the
   // status query answers null elsewhere): without an OS keyring a saved key
-  // is kept for this session only, and a legacy `plain:` value on disk is
-  // readable until the user saves again.
+  // is kept for this session only, a legacy `plain:` value on disk is
+  // readable until the user saves again, a locked keyring only holds the
+  // stored values until it unlocks, and bytes that will not open (a moved
+  // machine, a reset keychain) need one re-save and are kept until then.
   const keyWarning =
     keyStatus === null ? null : (
       <>
@@ -380,6 +382,18 @@ export function Settings({
           <p className="-mt-2 flex items-start gap-1 text-xs text-warning" role="alert">
             <Icon name="key" size={12} />
             <span>{t('set.keySessionOnly')}</span>
+          </p>
+        ) : null}
+        {keyStatus.temporarilyLocked && keyStatus.encryptionAvailable ? (
+          <p className="-mt-2 flex items-start gap-1 text-xs text-warning" role="alert">
+            <Icon name="key" size={12} />
+            <span>{t('set.keyTemporarilyLocked')}</span>
+          </p>
+        ) : null}
+        {keyStatus.undecryptableKeys.length > 0 ? (
+          <p className="-mt-2 flex items-start gap-1 text-xs text-warning" role="alert">
+            <Icon name="alert" size={12} />
+            <span>{t('set.keyUndecryptable')}</span>
           </p>
         ) : null}
         {keyStatus.unencryptedKeys.length > 0 ? (

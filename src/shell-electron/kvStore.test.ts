@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   KvStore,
+  TransientCipherError,
   bulkFileName,
   estimateBulkBytes,
   isSecretKey,
@@ -11,22 +13,35 @@ import {
   type Cipher
 } from './kvStore'
 
-/** Reversible stand-in for safeStorage: base64 with a marker. */
+/** The stand-in's ciphertext bytes, sync so an assertion can name them. */
+const enc = (v: string): string => Buffer.from(`enc:${v}`).toString('base64')
+
+/** What the stand-in's `decrypt` does: throws on anything it did not write. */
+const dec = (s: string): string => {
+  const plain = Buffer.from(s, 'base64').toString()
+  if (!plain.startsWith('enc:')) throw new Error('bad ciphertext')
+  return plain.slice(4)
+}
+
+/**
+ * Reversible stand-in for the ASYNC safeStorage (Electron 45 deprecated the sync
+ * shape): base64 with a marker, and `reEncrypt: false` — see the
+ * `reEncrypting and unreadable values` block for the cases that vary it.
+ */
 const cipher: Cipher = {
-  available: () => true,
-  encrypt: (v) => Buffer.from(`enc:${v}`).toString('base64'),
-  decrypt: (s) => {
-    const plain = Buffer.from(s, 'base64').toString()
-    if (!plain.startsWith('enc:')) throw new Error('bad ciphertext')
-    return plain.slice(4)
-  }
+  available: async () => true,
+  encrypt: async (v) => enc(v),
+  decrypt: async (s) => ({ plain: dec(s), reEncrypt: false })
 }
 
 /** An OS with no usable keyring: the store must refuse to write secrets. */
 const noCipher: Cipher = {
-  available: () => false,
-  encrypt: (v) => Buffer.from(`enc:${v}`).toString('base64'),
-  decrypt: () => {
+  available: async () => false,
+  // like the real module without a keyring: encryption itself cannot run
+  encrypt: async () => {
+    throw new Error('no keyring on this machine')
+  },
+  decrypt: async () => {
     throw new Error('no keyring on this machine')
   }
 }
@@ -59,7 +74,7 @@ describe('KvStore', () => {
       await readFile(join(dir, 'kv', bulkFileName('domino:screens:App|')), 'utf-8')
     ) as { k: string; e: string }
     // Encrypted at rest like every bulk value (pages embed records).
-    expect(bulk).toEqual({ k: 'domino:screens:App|', e: cipher.encrypt('{"v":2}') })
+    expect(bulk).toEqual({ k: 'domino:screens:App|', e: enc('{"v":2}') })
 
     const reopened = open()
     expect(await reopened.get('domino:llm-config')).toBe('{"apiKey":"sk-1"}')
@@ -86,7 +101,7 @@ describe('KvStore', () => {
     const file = JSON.parse(
       await readFile(join(dir, 'kv', bulkFileName('domino:view:A|::auth:true')), 'utf-8')
     ) as { e: string }
-    expect(cipher.decrypt(file.e)).toBe('49')
+    expect(dec(file.e)).toBe('49')
     expect(kv.dirty).toBe(false)
   })
 
@@ -127,7 +142,7 @@ describe('KvStore', () => {
     const file = JSON.parse(await readFile(join(dir, 'kv', bulkFileName(key)), 'utf-8')) as {
       e?: string
     }
-    expect(cipher.decrypt(file.e!)).toBe('new')
+    expect(dec(file.e!)).toBe('new')
   })
 
   it('never overwrites a secure file it could not read, and merges once it can', async () => {
@@ -143,7 +158,7 @@ describe('KvStore', () => {
     expect(kv.dirty).toBe(true)
     // The lock goes away: the real file holds the BYOK key.
     await rm(secure, { recursive: true })
-    await writeFile(secure, JSON.stringify({ 'domino:llm-config': cipher.encrypt('byok') }))
+    await writeFile(secure, JSON.stringify({ 'domino:llm-config': enc('byok') }))
     expect(await kv.get('domino:llm-config')).toBe('byok')
     await kv.flush()
     const reopened = open()
@@ -170,8 +185,8 @@ describe('KvStore', () => {
       join(dir, 'secure-store.json'),
       JSON.stringify(
         {
-          'domino:llm-config': cipher.encrypt('{"apiKey":"k"}'),
-          'domino:screens:A|': cipher.encrypt('[1,2]'),
+          'domino:llm-config': enc('{"apiKey":"k"}'),
+          'domino:screens:A|': enc('[1,2]'),
           'domino:recents': 'plain:[]'
         },
         null,
@@ -247,7 +262,7 @@ describe('KvStore', () => {
       // A out, and read once more.
       await writeFile(
         join(dir, 'kv', bulkFileName(keys[0])),
-        JSON.stringify({ k: keys[0], e: cipher.encrypt('SENTINEL') })
+        JSON.stringify({ k: keys[0], e: enc('SENTINEL') })
       )
       expect(await kv.get(keys[1])).toBe(value)
       expect(await kv.get(keys[2])).toBe(value)
@@ -350,7 +365,8 @@ describe('KvStore', () => {
       const kv = openNoCipher()
       await kv.set('domino:llm-config', '{"apiKey":"sk-1"}')
       await kv.flush()
-      expect(kv.dirty).toBe(false)
+      // The save waits on the cipher; a save that exists nowhere else is dirty.
+      expect(kv.dirty).toBe(true)
       // Nothing persisted at all — no secure file, so no readable key either.
       await expect(readFile(join(dir, 'secure-store.json'), 'utf-8')).rejects.toThrow()
       // The rest of the session still gets the key (every later read, the
@@ -358,7 +374,12 @@ describe('KvStore', () => {
       expect(await kv.get('domino:llm-config')).toBe('{"apiKey":"sk-1"}')
       expect(await kv.entries()).toEqual([['domino:llm-config', '{"apiKey":"sk-1"}']])
       // …and the UI learns that a save cannot be encrypted.
-      expect(await kv.keyStatus()).toEqual({ encryptionAvailable: false, unencryptedKeys: [] })
+      expect(await kv.keyStatus()).toEqual({
+        encryptionAvailable: false,
+        unencryptedKeys: [],
+        undecryptableKeys: [],
+        temporarilyLocked: false
+      })
       // Quit and restart: the session value is gone, not resurrected.
       const reopened = openNoCipher()
       expect(await reopened.get('domino:llm-config')).toBeNull()
@@ -367,22 +388,74 @@ describe('KvStore', () => {
       expect(await kv.get('domino:llm-config')).toBeNull()
     })
 
-    it('a secret set without a cipher drops the older stored copy of that key', async () => {
-      const state = { available: true }
-      const toggle: Cipher = { ...cipher, available: () => state.available }
-      const kv = new KvStore({ dir, cipher: toggle, debounceMs: 5 })
+    it('a legacy plain: entry does not extend plaintext to a new key', async () => {
+      // Scope of the plaintext exemption: the key whose own stored entry is
+      // already `plain:…` — not every key on a machine that once had one.
+      // (Reproduces the review probe: BRAND-NEW-KEY must never hit disk while
+      // the cipher is away, even next to a legacy plaintext entry.)
+      const secure = join(dir, 'secure-store.json')
+      await writeFile(secure, JSON.stringify({ 'domino:token:legacy': 'plain:old-token' }))
+      const kv = new KvStore({ dir, cipher: noCipher, debounceMs: 5 })
+      await kv.set('domino:llm-config', 'BRAND-NEW-KEY')
+      await kv.flush()
+      let stored = JSON.parse(await readFile(secure, 'utf-8')) as Record<string, string>
+      expect(stored['domino:llm-config']).toBeUndefined() // session-only: never on disk
+      expect(stored['domino:token:legacy']).toBe('plain:old-token') // the old entry rides on
+      expect(await kv.get('domino:llm-config')).toBe('BRAND-NEW-KEY') // memory serves it
+      // The legacy key itself may be re-saved as plaintext: this machine has
+      // already stored THAT key unencrypted, and refusing would eat the edit.
+      await kv.set('domino:token:legacy', 're-entered')
+      await kv.flush()
+      stored = JSON.parse(await readFile(secure, 'utf-8')) as Record<string, string>
+      expect(stored['domino:token:legacy']).toBe('plain:re-entered')
+      expect(stored['domino:llm-config']).toBeUndefined() // still nothing written for the new key
+    })
+
+    it('a save while the keyring is locked keeps the stored copy and lands when it returns', async () => {
+      const state = { locked: false }
+      // A keyring that locks mid-session: availability still answers true, but
+      // every cipher call rejects "temporarily". The save must not DELETE the
+      // stored ciphertext — a busy keyring may fake any async flip.
+      const flaky: Cipher = {
+        available: async () => true,
+        encrypt: async (v) => {
+          if (state.locked) throw new TransientCipherError('temporarily unavailable')
+          return enc(v)
+        },
+        decrypt: async (s) => {
+          if (state.locked) throw new TransientCipherError('temporarily unavailable')
+          return { plain: dec(s), reEncrypt: false }
+        }
+      }
+      const secure = join(dir, 'secure-store.json')
+      const errors: string[] = []
+      const kv = new KvStore({ dir, cipher: flaky, debounceMs: 5, onError: (k) => errors.push(k) })
       await kv.set('domino:llm-config', '{"apiKey":"old"}')
       await kv.flush()
-      state.available = false
+      const before = await readFile(secure)
+      state.locked = true
       await kv.set('domino:llm-config', '{"apiKey":"new"}')
       await kv.flush()
-      expect(await kv.get('domino:llm-config')).toBe('{"apiKey":"new"}')
-      // The stale ciphertext left on disk would otherwise pose as the key
-      // again on the next start.
-      const secure = JSON.parse(await readFile(join(dir, 'secure-store.json'), 'utf-8')) as object
-      expect(Object.keys(secure)).toEqual([])
-      state.available = true
-      expect(await open().get('domino:llm-config')).toBeNull()
+      expect(await kv.get('domino:llm-config')).toBe('{"apiKey":"new"}') // session memory serves
+      expect(errors).toContain('domino:llm-config') // the refused save is reported
+      expect(await readFile(secure)).toEqual(before) // no delete branch ran
+      expect(await kv.keyStatus()).toMatchObject({
+        temporarilyLocked: true,
+        undecryptableKeys: []
+      })
+      // A fresh instance during the outage reads the SAME original the earlier
+      // build wrote: locked (reported), not gone — and it opens again,
+      // untouched, once the keyring returns.
+      const witness = new KvStore({ dir, cipher: flaky, debounceMs: 5 })
+      expect(await witness.get('domino:llm-config')).toBeNull()
+      expect((await witness.keyStatus()).temporarilyLocked).toBe(true)
+      state.locked = false
+      expect(await witness.get('domino:llm-config')).toBe('{"apiKey":"old"}')
+      // flush() retries the encryption once the lock is gone: no restart and
+      // no re-typing, and the pending save clears.
+      await kv.flush()
+      expect(kv.dirty).toBe(false)
+      expect(await open().get('domino:llm-config')).toBe('{"apiKey":"new"}')
     })
 
     it('a legacy plain: secret keeps working, is reported, and is never rewritten', async () => {
@@ -394,7 +467,9 @@ describe('KvStore', () => {
       expect(await kv.get('domino:llm-config')).toBe('{"apiKey":"old"}')
       expect(await kv.keyStatus()).toEqual({
         encryptionAvailable: true,
-        unencryptedKeys: ['domino:llm-config']
+        unencryptedKeys: ['domino:llm-config'],
+        undecryptableKeys: [],
+        temporarilyLocked: false
       })
       expect(logs.join('\n')).toContain('legacy unencrypted secret')
       await kv.flush()
@@ -403,7 +478,7 @@ describe('KvStore', () => {
       await kv.set('domino:llm-config', '{"apiKey":"old"}')
       await kv.flush()
       const stored = JSON.parse(await readFile(secure, 'utf-8')) as Record<string, string>
-      expect(stored['domino:llm-config']).toBe(cipher.encrypt('{"apiKey":"old"}'))
+      expect(stored['domino:llm-config']).toBe(enc('{"apiKey":"old"}'))
       expect((await kv.keyStatus()).unencryptedKeys).toEqual([])
     })
 
@@ -417,6 +492,413 @@ describe('KvStore', () => {
       expect(st.unencryptedKeys).toEqual(['domino:llm-config'])
       await kv.flush()
       expect(await readFile(secure, 'utf-8')).toContain('plain:') // kept, not rewritten
+    })
+  })
+
+  describe('async cipher: preserved values, rotated keys, migrated stores', () => {
+    /** The rotating stub's ciphertext: same shape as `enc`, plus its key generation. */
+    const gen = (generation: number, v: string): string =>
+      Buffer.from(`enc${generation}:${v}`).toString('base64')
+    /**
+     * A cipher on a machine whose OS key rotates: every encrypt stamps the
+     * next generation, and once `rotate()` happened, a read of bytes stamped
+     * at or before the rotation asks for a rewrite — exactly once per string,
+     * so a read that only proves a fresh copy opens (the store's round-trip
+     * verification) is never itself a rewrite request.
+     */
+    const rotatingCipher = (): { cipher: Cipher; rotate: () => void } => {
+      let generation = 0
+      let rotatedAfter = 0
+      const asked = new Set<string>()
+      return {
+        rotate: () => {
+          rotatedAfter = generation
+        },
+        cipher: {
+          available: async () => true,
+          encrypt: async (v) => gen(++generation, v),
+          decrypt: async (s) => {
+            const text = Buffer.from(s, 'base64').toString()
+            const stamped = /^enc(\d*):/.exec(text)
+            if (!stamped) throw new Error('bad ciphertext')
+            const reEncrypt = rotatedAfter >= Number(stamped[1] || 0) && !asked.has(s)
+            if (reEncrypt) asked.add(s)
+            return { plain: text.slice(text.indexOf(':') + 1), reEncrypt }
+          }
+        }
+      }
+    }
+
+    it('opens ciphertext written by the synchronous API without rewriting it', async () => {
+      // Ciphertext an older (sync-API) build wrote: same bytes, same OS key,
+      // so the async path must read it and leave the file exactly as it was.
+      const secure = join(dir, 'secure-store.json')
+      const bytes = JSON.stringify({ 'domino:llm-config': enc('{"apiKey":"k"}') })
+      await writeFile(secure, bytes)
+      const kv = open()
+      expect(await kv.get('domino:llm-config')).toBe('{"apiKey":"k"}')
+      await kv.flush()
+      expect(await readFile(secure, 'utf-8')).toBe(bytes)
+      expect(await kv.keyStatus()).toMatchObject({
+        undecryptableKeys: [],
+        temporarilyLocked: false
+      })
+    })
+
+    it('re-encrypts a secret whose key the OS says has rotated', async () => {
+      const { cipher: rotating, rotate } = rotatingCipher()
+      const seed = new KvStore({ dir, cipher: rotating, debounceMs: 5 })
+      await seed.set('domino:llm-config', '{"apiKey":"k"}')
+      await seed.flush()
+      const secure = join(dir, 'secure-store.json')
+      const before = JSON.parse(await readFile(secure, 'utf-8')) as Record<string, string>
+      expect(before['domino:llm-config']).toBe(gen(1, '{"apiKey":"k"}'))
+      // The key rotates; the next read of the old bytes is told to rewrite them.
+      rotate()
+      const reopened = new KvStore({ dir, cipher: rotating, debounceMs: 5 })
+      expect(await reopened.get('domino:llm-config')).toBe('{"apiKey":"k"}')
+      await reopened.flush()
+      const after = JSON.parse(await readFile(secure, 'utf-8')) as Record<string, string>
+      expect(after['domino:llm-config']).toBe(gen(2, '{"apiKey":"k"}')) // rewritten on the new key
+      expect(after['domino:llm-config']).not.toBe(before['domino:llm-config'])
+      // The rewrite proved itself (round-trip), so the OS is done asking.
+      expect(
+        await new KvStore({ dir, cipher: rotating, debounceMs: 5 }).get('domino:llm-config')
+      ).toBe('{"apiKey":"k"}')
+    })
+
+    it('re-encrypts a bulk value whose key the OS says has rotated', async () => {
+      const { cipher: rotating, rotate } = rotatingCipher()
+      rotate() // the key already rotated before this store first read the file
+      const key = 'domino:view:A|::auth:false'
+      const file = join(dir, 'kv', bulkFileName(key))
+      await mkdir(join(dir, 'kv'), { recursive: true })
+      await writeFile(file, JSON.stringify({ k: key, e: enc('one') })) // stamped before the rotation
+      const kv = new KvStore({ dir, cipher: rotating, debounceMs: 5 })
+      expect(await kv.get(key)).toBe('one')
+      await kv.flush()
+      const body = JSON.parse(await readFile(file, 'utf-8')) as { k: string; e: string }
+      expect(body.e).toBe(gen(1, 'one')) // re-encrypted through its own file
+      expect(kv.dirty).toBe(false)
+    })
+
+    it('a save whose fresh ciphertext cannot be read back keeps the stored value', async () => {
+      // The OS agrees to encrypt but hands back bytes nobody can open — the
+      // save path must treat that as a failed write, not as a new value:
+      // the working ciphertext stays on disk, the save waits as pending.
+      const blind: Cipher = {
+        available: async () => true,
+        encrypt: async (v) => Buffer.from(`fresh:${v}`).toString('base64'),
+        decrypt: async (s) => {
+          const text = Buffer.from(s, 'base64').toString()
+          if (text.startsWith('enc:')) return { plain: text.slice(4), reEncrypt: false }
+          throw new Error('Error while decrypting the ciphertext provided to safeStorage')
+        }
+      }
+      const secure = join(dir, 'secure-store.json')
+      const bytes = JSON.stringify({ 'domino:llm-config': enc('old') })
+      await writeFile(secure, bytes)
+      const errors: string[] = []
+      const kv = new KvStore({ dir, cipher: blind, debounceMs: 5, onError: (k) => errors.push(k) })
+      await kv.set('domino:llm-config', 'new')
+      await kv.flush()
+      expect(await readFile(secure, 'utf-8')).toBe(bytes) // the old ciphertext still stands
+      expect(errors).toContain('domino:llm-config') // the refused save is reported
+      expect(await kv.get('domino:llm-config')).toBe('new') // the session still serves the save
+      expect(kv.dirty).toBe(true) // and it stays owed until a cipher that works returns
+    })
+
+    it('a locked keyring keeps the stored value and answers again after the unlock', async () => {
+      const state = { locked: true }
+      const lockable: Cipher = {
+        available: async () => true,
+        encrypt: async (v) => enc(v),
+        decrypt: async (s) => {
+          if (state.locked) throw new TransientCipherError('temporarily unavailable')
+          return { plain: dec(s), reEncrypt: false }
+        }
+      }
+      const file = join(dir, 'kv', bulkFileName('domino:history:A|::auth:true'))
+      await mkdir(join(dir, 'kv'), { recursive: true })
+      await writeFile(
+        file,
+        JSON.stringify({ k: 'domino:history:A|::auth:true', e: enc('["yesterday"]') })
+      )
+      const kv = new KvStore({ dir, cipher: lockable, debounceMs: 5 })
+      // Not readable right now — and not treated as absent either.
+      expect(await kv.get('domino:history:A|::auth:true')).toBeNull()
+      const status = await kv.keyStatus()
+      expect(status.temporarilyLocked).toBe(true)
+      expect(status.undecryptableKeys).toEqual([]) // nothing written off yet
+      expect(kv.bulkStats().diskKeys).toBe(1) // the key is still known to be on disk
+      await kv.flush()
+      expect((await readFile(file, 'utf-8')).includes('"v"')).toBe(false) // no plaintext rewrite
+      // The lock goes away: the same read succeeds, no restart needed.
+      state.locked = false
+      expect(await kv.get('domino:history:A|::auth:true')).toBe('["yesterday"]')
+      expect((await kv.keyStatus()).undecryptableKeys).toEqual([])
+    })
+
+    it('bytes that will not open are kept, reported, and never rewritten', async () => {
+      const dead: Cipher = {
+        available: async () => true,
+        encrypt: async (v) => enc(v),
+        decrypt: async (s) => {
+          // A keyring from a moved machine: its OWN bytes open, the foreign
+          // ciphertext does not.
+          const text = Buffer.from(s, 'base64').toString()
+          if (!text.startsWith('enc:')) {
+            throw new Error('Error while decrypting the ciphertext provided to safeStorage')
+          }
+          return { plain: text.slice(4), reEncrypt: false }
+        }
+      }
+      const stored = 'bW92ZWQtYm95b25kLWtleQ==' // a ciphertext from another machine
+      const secure = join(dir, 'secure-store.json')
+      await writeFile(secure, JSON.stringify({ 'domino:llm-config': stored }))
+      const kv = new KvStore({ dir, cipher: dead, debounceMs: 5 })
+      expect(await kv.get('domino:llm-config')).toBeNull()
+      expect((await kv.keyStatus()).undecryptableKeys).toEqual(['domino:llm-config'])
+      // An unrelated write rewrites the secure file: the unreadable entry rides
+      // along verbatim instead of being dropped as if it never existed.
+      await kv.set('domino:history:A|::auth:false', 'h')
+      await kv.flush()
+      expect(JSON.parse(await readFile(secure, 'utf-8'))).toEqual({ 'domino:llm-config': stored })
+      expect(kv.dirty).toBe(false)
+    })
+
+    it('does not downgrade an encrypted bulk value while the cipher is away', async () => {
+      const key = 'domino:view:A|::auth:false'
+      const file = join(dir, 'kv', bulkFileName(key))
+      await mkdir(join(dir, 'kv'), { recursive: true })
+      await writeFile(file, JSON.stringify({ k: key, e: enc('one') }))
+      const kv = new KvStore({ dir, cipher: noCipher, debounceMs: 5 })
+      await kv.set(key, 'two')
+      await kv.flush()
+      const body = JSON.parse(await readFile(file, 'utf-8')) as { v?: string; e?: string }
+      expect(body.v, 'stored encrypted: never rewritten as plaintext').toBeUndefined()
+      expect(typeof body.e).toBe('string')
+      expect(await kv.get(key)).toBe('two') // memory serves the new value meanwhile
+      expect(kv.dirty).toBe(true) // and the write waits for the keyring
+    })
+
+    it('holds an unreadable bulk entry in the secure file until it can move out', async () => {
+      const held = 'bm90LW91cnMtY3lwaGVydGV4dA=='
+      const secure = join(dir, 'secure-store.json')
+      await writeFile(
+        secure,
+        JSON.stringify({ 'domino:llm-config': enc('{"apiKey":"k"}'), 'domino:screens:A|': held })
+      )
+      const state = { broken: true }
+      const stubborn: Cipher = {
+        available: async () => true,
+        encrypt: async (v) => enc(v),
+        decrypt: async (s) => {
+          if (s === held) {
+            if (state.broken) throw new Error('Error while decrypting the ciphertext')
+            return { plain: Buffer.from(s, 'base64').toString(), reEncrypt: false }
+          }
+          return { plain: dec(s), reEncrypt: false }
+        }
+      }
+      const kv = new KvStore({ dir, cipher: stubborn, debounceMs: 5 })
+      expect(await kv.get('domino:llm-config')).toBe('{"apiKey":"k"}')
+      expect(await kv.get('domino:screens:A|')).toBeNull()
+      // A save forces the rewrite this key would otherwise be dropped by.
+      await kv.set('domino:llm-config', '{"apiKey":"k2"}')
+      await kv.flush()
+      const after = JSON.parse(await readFile(secure, 'utf-8')) as Record<string, string>
+      expect(Object.keys(after).sort()).toEqual(['domino:llm-config', 'domino:screens:A|'])
+      expect(after['domino:screens:A|']).toBe(held)
+      // Once it can be read it migrates out, and only then leaves the file.
+      state.broken = false
+      expect(await kv.get('domino:screens:A|')).toBe('not-ours-cyphertext')
+      await kv.flush()
+      const final = JSON.parse(await readFile(secure, 'utf-8')) as Record<string, string>
+      expect(Object.keys(final)).toEqual(['domino:llm-config'])
+      expect(await open().get('domino:screens:A|')).toBe('not-ours-cyphertext')
+    })
+
+    it('reads a sync-written KDE ciphertext once and never needs the sync API again', async () => {
+      // electron/electron#55760: on KWallet the async provider reads a different
+      // entry, so an older build's bytes need one sync read that re-encrypts
+      // them onto the async key.
+      const oldBytes = Buffer.from('sync:wallet-old').toString('base64')
+      let legacyCalls = 0
+      const migrated: Cipher = {
+        available: async () => true,
+        encrypt: async (v) => enc(v),
+        decrypt: async (s) => {
+          const text = Buffer.from(s, 'base64').toString()
+          if (text.startsWith('sync:')) {
+            throw new Error('Error while decrypting the ciphertext provided to safeStorage')
+          }
+          if (!text.startsWith('enc:')) throw new Error('bad ciphertext')
+          return { plain: text.slice(4), reEncrypt: false }
+        },
+        legacyDecrypt: async (s) => {
+          legacyCalls++
+          const text = Buffer.from(s, 'base64').toString()
+          return text.startsWith('sync:') ? text.slice(5) : null
+        }
+      }
+      const secure = join(dir, 'secure-store.json')
+      await writeFile(secure, JSON.stringify({ 'domino:llm-config': oldBytes }))
+      const kv = new KvStore({ dir, cipher: migrated, debounceMs: 5 })
+      expect(await kv.get('domino:llm-config')).toBe('wallet-old')
+      await kv.flush()
+      expect(legacyCalls).toBe(1)
+      expect((await kv.keyStatus()).undecryptableKeys).toEqual([])
+      const stored = JSON.parse(await readFile(secure, 'utf-8')) as Record<string, string>
+      expect(stored['domino:llm-config']).toBe(enc('wallet-old')) // on the async key now
+      // The original bytes wait in the pre-async backup until a LATER run
+      // proves the replacement reads (a half-migrated wallet stays recoverable).
+      expect(JSON.parse(await readFile(join(dir, 'secure-store.pre-async.json'), 'utf-8'))).toEqual(
+        { 'domino:llm-config': oldBytes }
+      )
+      const reopened = new KvStore({ dir, cipher: migrated, debounceMs: 5 })
+      expect(await reopened.get('domino:llm-config')).toBe('wallet-old')
+      expect(legacyCalls).toBe(1) // idempotent: the rescue ran exactly once
+      // This run read the replacement, so the backup has nothing left to keep.
+      await expect(readFile(join(dir, 'secure-store.pre-async.json'), 'utf-8')).rejects.toThrow()
+    })
+
+    it('keeps the old ciphertext when a rotation rewrite does not read back', async () => {
+      // The OS asked for a rewrite, but its own fresh bytes will not open.
+      // The store must refuse the swap: persisting unopenable bytes over a
+      // working ciphertext would turn a bad encrypt into a data loss.
+      let decrypts = 0
+      const stiff: Cipher = {
+        available: async () => true,
+        encrypt: async (v) => Buffer.from(`rot:${v}`).toString('base64'),
+        decrypt: async (s) => {
+          const text = Buffer.from(s, 'base64').toString()
+          if (text.startsWith('enc:')) {
+            if (++decrypts === 1) return { plain: text.slice(4), reEncrypt: true }
+            return { plain: text.slice(4), reEncrypt: false }
+          }
+          throw new Error('Error while decrypting the ciphertext provided to safeStorage')
+        }
+      }
+      const secure = join(dir, 'secure-store.json')
+      await writeFile(secure, JSON.stringify({ 'domino:llm-config': enc('k') }))
+      const errors: string[] = []
+      const kv = new KvStore({ dir, cipher: stiff, debounceMs: 5, onError: (k) => errors.push(k) })
+      expect(await kv.get('domino:llm-config')).toBe('k') // the value still serves
+      await kv.flush()
+      expect(errors).toContain('domino:llm-config') // the refused rewrite is reported
+      expect(
+        (JSON.parse(await readFile(secure, 'utf-8')) as Record<string, string>)['domino:llm-config']
+      ).toBe(enc('k')) // the old bytes survive the failed rewrite
+    })
+
+    it('a failed decrypt leaves the secure file byte-identical, hash before and after', async () => {
+      const dead: Cipher = {
+        available: async () => true,
+        encrypt: async (v) => enc(v),
+        decrypt: async () => {
+          throw new Error('Error while decrypting the ciphertext provided to safeStorage')
+        }
+      }
+      const secure = join(dir, 'secure-store.json')
+      const body = JSON.stringify({
+        'domino:llm-config': 'bW92ZWQtYm95b25kLWtleQ==',
+        'domino:token:A|': 'dG9rZW4tb3V0LW9mLXBsYWNl'
+      })
+      await writeFile(secure, body)
+      const hash = (): Promise<string> =>
+        readFile(secure).then((b) => createHash('sha256').update(b).digest('hex'))
+      const before = await hash()
+      const kv = new KvStore({ dir, cipher: dead, debounceMs: 5 })
+      expect(await kv.get('domino:llm-config')).toBeNull()
+      expect(await kv.get('domino:token:A|')).toBeNull()
+      await kv.flush()
+      expect(await hash()).toBe(before) // a failed read alone never rewrites the file
+      expect((await kv.keyStatus()).undecryptableKeys.sort()).toEqual([
+        'domino:llm-config',
+        'domino:token:A|'
+      ])
+    })
+
+    it('removing a secret this session could not read defers until a read can delete it', async () => {
+      const secure = join(dir, 'secure-store.json')
+      const stored = 'bW92ZWQtYm95b25kLWtleQ=='
+      await writeFile(secure, JSON.stringify({ 'domino:token:A|': stored }))
+      const state = { broken: true }
+      const moody: Cipher = {
+        available: async () => true,
+        encrypt: async (v) => enc(v),
+        decrypt: async (s) => {
+          if (state.broken) throw new Error('Error while decrypting the ciphertext')
+          return { plain: Buffer.from(s, 'base64').toString(), reEncrypt: false }
+        }
+      }
+      const kv = new KvStore({ dir, cipher: moody, debounceMs: 5 })
+      expect(await kv.get('domino:token:A|')).toBeNull() // classified unreadable first
+      await kv.remove('domino:token:A|')
+      expect(await kv.get('domino:token:A|')).toBeNull() // served as gone in-session
+      await kv.flush()
+      // The user's delete is real, but the cipher's failure is not a licence
+      // to destroy bytes: the entry rides on until a read can open (and drop) it.
+      expect(JSON.parse(await readFile(secure, 'utf-8'))).toEqual({ 'domino:token:A|': stored })
+      expect((await kv.keyStatus()).undecryptableKeys).toEqual(['domino:token:A|'])
+      state.broken = false
+      expect(await kv.get('domino:token:A|')).toBeNull() // the deferred removal applies
+      await kv.flush()
+      expect(JSON.parse(await readFile(secure, 'utf-8'))).toEqual({})
+      expect(await open().get('domino:token:A|')).toBeNull()
+    })
+
+    it('removing an unreadable bulk value keeps its file too', async () => {
+      const key = 'domino:view:A|::auth:false'
+      const file = join(dir, 'kv', bulkFileName(key))
+      await mkdir(join(dir, 'kv'), { recursive: true })
+      await writeFile(file, JSON.stringify({ k: key, e: 'bW92ZWQtYm95b25kLWtleQ==' }))
+      const dead: Cipher = {
+        available: async () => true,
+        encrypt: async (v) => enc(v),
+        decrypt: async () => {
+          throw new Error('Error while decrypting the ciphertext')
+        }
+      }
+      const kv = new KvStore({ dir, cipher: dead, debounceMs: 5 })
+      await kv.remove(key) // removal reads first to know what it deletes; it cannot read → defer
+      expect(await kv.get(key)).toBeNull()
+      expect(kv.bulkStats().diskKeys).toBe(1) // the file survives the removal attempt
+      const body = JSON.parse(await readFile(file, 'utf-8')) as { e?: string }
+      expect(typeof body.e).toBe('string') // ciphertext intact
+    })
+
+    it('does not trust a rescued value whose re-encrypted copy will not open', async () => {
+      // The KDE rescue must round-trip: if the freshly async-encrypted copy
+      // cannot be decrypted back, the original stays and the key reports as
+      // unreadable — no backup, no swap, no silent trust in the new key.
+      const oldBytes = Buffer.from('sync:wallet-old').toString('base64')
+      const secure = join(dir, 'secure-store.json')
+      await writeFile(secure, JSON.stringify({ 'domino:llm-config': oldBytes }))
+      let legacyCalls = 0
+      const brokenKde: Cipher = {
+        available: async () => true,
+        encrypt: async (v) => enc(v),
+        decrypt: async () => {
+          // nothing opens through the async provider, not even its own write
+          throw new Error('Error while decrypting the ciphertext provided to safeStorage')
+        },
+        legacyDecrypt: async (s) => {
+          legacyCalls++
+          const text = Buffer.from(s, 'base64').toString()
+          return text.startsWith('sync:') ? text.slice(5) : null
+        }
+      }
+      const kv = new KvStore({ dir, cipher: brokenKde, debounceMs: 5 })
+      expect(await kv.get('domino:llm-config')).toBeNull()
+      expect(legacyCalls).toBe(1)
+      expect((await kv.keyStatus()).undecryptableKeys).toEqual(['domino:llm-config'])
+      await kv.flush()
+      expect(JSON.parse(await readFile(secure, 'utf-8'))).toEqual({
+        'domino:llm-config': oldBytes
+      }) // original untouched
+      await expect(readFile(join(dir, 'secure-store.pre-async.json'), 'utf-8')).rejects.toThrow()
     })
   })
 
