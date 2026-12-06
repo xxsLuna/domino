@@ -184,12 +184,12 @@ test.describe('update dialog', () => {
       expect(inside).toBe(true)
     }
 
-    // Esc means later — and later means this version stays quiet, with the
-    // deferral time recorded (the settings dot reads it for 24 hours).
+    // Esc means later — and later means this version stays quiet for this
+    // session, with the deferral time recorded (the settings dot reads it).
     await page.keyboard.press('Escape')
     await expect(dlg).toHaveCount(0)
     expect(
-      await page.evaluate(() => window.localStorage.getItem('update.skip.9.9.9'))
+      await page.evaluate(() => window.sessionStorage.getItem('update.skip.9.9.9'))
     ).toMatch(/^\d{13}$/)
   })
 
@@ -309,6 +309,34 @@ test.describe('update dialog', () => {
     await expect(info.getByText('v0.7.1')).toBeVisible()
     await settings.getByRole('button', { name: '업데이트 확인' }).click()
     await expect(dlg).toBeVisible() // even the skipped version opens when asked
+  })
+
+  test('a restart asks again: "later" lives only for the session', async ({ browser }) => {
+    const first = await browser.newPage()
+    try {
+      await openWithUpdate(first)
+      const dlg = dialog(first)
+      await expect(dlg).toBeVisible()
+      await first.keyboard.press('Escape') // later: quiet for THIS session
+      await expect(dlg).toHaveCount(0)
+      expect(
+        await first.evaluate(() => window.sessionStorage.getItem('update.skip.9.9.9'))
+      ).toMatch(/^\d{13}$/)
+      // The same session keeps its answer across a reload…
+      await first.reload()
+      await expect(dialog(first)).toHaveCount(0)
+    } finally {
+      await first.close()
+    }
+    // …and a fresh session — what closing and reopening the app is — has
+    // lost the deferral: the update is offered again.
+    const second = await browser.newPage()
+    try {
+      await openWithUpdate(second)
+      await expect(dialog(second)).toBeVisible()
+    } finally {
+      await second.close()
+    }
   })
 
   test('failed check: a toast and a console line — never the dialog, never fake "latest"', async ({

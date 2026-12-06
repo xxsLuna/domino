@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { DOT_WINDOW_MS, hasRecentSkip, isSkipped, skipKey, skipVersion } from './updateSkip'
 
-/** Node test environment: a minimal localStorage, swapped per test. */
+/** Node test environment: a minimal sessionStorage, swapped per test. */
 interface MiniStorage {
   getItem(key: string): string | null
   setItem(key: string, value: string): void
@@ -15,7 +15,7 @@ let store = new Map<string, string>()
 
 function install(): void {
   store = new Map<string, string>()
-  const localStorage: MiniStorage = {
+  const sessionStorage: MiniStorage = {
     getItem: (key) => store.get(key) ?? null,
     setItem: (key, value) => void store.set(key, value),
     removeItem: (key) => void store.delete(key),
@@ -24,7 +24,7 @@ function install(): void {
       return store.size
     }
   }
-  ;(globalThis as { window: { localStorage: MiniStorage } }).window = { localStorage }
+  ;(globalThis as { window: { sessionStorage: MiniStorage } }).window = { sessionStorage }
 }
 
 afterEach(() => {
@@ -61,6 +61,17 @@ describe('per-version skip key', () => {
     expect(isSkipped('9.9.9')).toBe(true)
   })
 
+  it('a restart asks again: the deferral dies with the session', () => {
+    skipVersion('9.9.9')
+    expect(isSkipped('9.9.9')).toBe(true)
+    expect(hasRecentSkip()).toBe(true)
+    // A fresh window with fresh session storage: what closing and reopening
+    // the app is. The version is offered again, and no dot is left behind.
+    install()
+    expect(isSkipped('9.9.9')).toBe(false)
+    expect(hasRecentSkip()).toBe(false)
+  })
+
   it('an unreadable timestamp cannot light the dot or throw', () => {
     store.set('update.skip.8.8.8', 'garbage')
     store.set('unrelated', '1')
@@ -69,7 +80,7 @@ describe('per-version skip key', () => {
 
   it('a storage that throws cannot break the check', () => {
     ;(globalThis as { window: unknown }).window = {
-      get localStorage(): MiniStorage {
+      get sessionStorage(): MiniStorage {
         throw new Error('SecurityError: storage disabled')
       }
     }

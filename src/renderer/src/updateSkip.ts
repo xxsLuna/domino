@@ -1,10 +1,12 @@
 /**
- * "Later" in the update dialog means: do not offer THIS version again (the
- * answer is remembered per version, the app never blocks on it). One
- * localStorage key per version, storing WHEN it was deferred — so a newer
- * release asks again, Settings can still open the dialog for a skipped
- * version, and the settings icon carries a reminder dot for 24 hours after
- * a deferral before going quiet for good.
+ * "Later" in the update dialog means: do not offer THIS version again for
+ * the rest of the run (the answer is remembered per version, the app never
+ * blocks on it). One sessionStorage key per version, storing WHEN it was
+ * deferred — so a newer release asks again, Settings can still open the
+ * dialog for a skipped version, and the settings icon carries a reminder
+ * dot for 24 hours after a deferral. The deferral is session-scoped on
+ * purpose: closing the app closes the question, and the next launch may
+ * ask again rather than stay silently skipped forever.
  */
 
 const PREFIX = 'update.skip.'
@@ -17,10 +19,10 @@ export function skipKey(version: string): string {
   return `${PREFIX}${version}`
 }
 
-/** Whether the user already deferred this version. */
+/** Whether the user already deferred this version this session. */
 export function isSkipped(version: string): boolean {
   try {
-    return window.localStorage.getItem(skipKey(version)) !== null
+    return window.sessionStorage.getItem(skipKey(version)) !== null
   } catch {
     return false // storage off (private mode): asking again is the safe answer
   }
@@ -29,9 +31,9 @@ export function isSkipped(version: string): boolean {
 /** Remember "later" for this version, with the time it was deferred. */
 export function skipVersion(version: string): void {
   try {
-    window.localStorage.setItem(skipKey(version), String(Date.now()))
+    window.sessionStorage.setItem(skipKey(version), String(Date.now()))
   } catch {
-    /* a skip that cannot persist just asks again next launch */
+    /* a skip that cannot persist just asks again next session */
   }
 }
 
@@ -42,11 +44,11 @@ export function skipVersion(version: string): void {
  */
 export function hasRecentSkip(now = Date.now()): boolean {
   try {
-    const { localStorage } = window
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i)
+    const { sessionStorage } = window
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const key = sessionStorage.key(i)
       if (!key?.startsWith(PREFIX)) continue
-      const at = Number(localStorage.getItem(key))
+      const at = Number(sessionStorage.getItem(key))
       if (Number.isFinite(at) && now - at < DOT_WINDOW_MS) return true
     }
     return false
