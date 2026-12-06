@@ -40,6 +40,20 @@ manual `gh release create` — the pipeline's draft is the release candidate.
 - [ ] a real turn completes
 - [ ] `adb logcat` is token-free — including the WebView console
 
+Desktop (the store keeps API keys in the OS keyring, so this is checked on the
+machine, not in CI):
+
+- [ ] the key saved by the **previous** desktop build still decrypts after the
+      update, and one real turn completes with it — the ciphertext format is
+      unchanged, so a failure here means a migration bug, not a re-save
+- [ ] re-saving the key rotates the stored bytes and survives a restart; no
+      `secure-store.corrupt-*` file appears
+- [ ] with `DOMINO_NO_KEYRING=1`, Settings warns the key is kept for this run
+      only, and quitting loses it while nothing on disk is rewritten as plaintext
+- [ ] with the OS keyring locked (`security lock-keychain` on macOS, or a locked
+      session), a restart shows the locked line, stores nothing, and reads
+      everything again after the unlock — no data is lost either way
+
 ## Operating rules
 
 - A version-bump PR is not merged without the director's approval.

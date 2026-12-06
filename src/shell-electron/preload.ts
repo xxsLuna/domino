@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 import type { NetEvent, NetTransport } from '@core/net'
+import type { KeyStatus } from './kvStore'
 import type { UpdateInfo, UpdateProgress } from './updater'
 
 export interface SecureStore {
@@ -11,11 +12,15 @@ export interface SecureStore {
   /** Several keys in one round trip (boot reads dozens of page blobs). */
   getMany(keys: string[]): Promise<Array<string | null>>
   /**
-   * Secret-persistence status: false in `encryptionAvailable` means a saved
-   * key is kept for this session only (no OS keyring), and `unencryptedKeys`
-   * names keys an older build left on disk as `plain:…`.
+   * Secret-persistence status (mirrors `KeyStatus` in the store): false in
+   * `encryptionAvailable` means a saved key is kept for this session only (no
+   * OS keyring), `unencryptedKeys` names keys an older build left on disk as
+   * `plain:…`, `undecryptableKeys` names stored values whose bytes will not
+   * open (kept on disk; re-saving the key replaces them), and
+   * `temporarilyLocked` says the keyring is only locked or still starting, so
+   * those values are on hold rather than gone.
    */
-  keyStatus(): Promise<{ encryptionAvailable: boolean; unencryptedKeys: string[] }>
+  keyStatus(): Promise<KeyStatus>
   /** Write everything the main process still holds in memory. */
   flush(): Promise<void>
   /** Told when the main process failed to write a key (disk full, permissions). */

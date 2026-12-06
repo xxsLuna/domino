@@ -134,8 +134,21 @@ export const session = {
     }
   }
 }
+/**
+ * Async safeStorage (Electron 45 deprecated the sync methods, 46 removes them):
+ * the tests run with no keychain at all, i.e. exactly like a machine whose OS
+ * keyring is unusable, so nothing here can be encrypted. `getSelectedStorageBackend`
+ * is Linux-only in the real module but main asks it on any platform's CI, and
+ * `decryptString` is deliberately absent — the KDE migration path must tolerate
+ * it being gone.
+ */
 export const safeStorage = {
-  isEncryptionAvailable: (): boolean => false
+  isAsyncEncryptionAvailable: async (): Promise<boolean> => false,
+  encryptStringAsync: async (plainText: string): Promise<Buffer> => Buffer.from(plainText),
+  decryptStringAsync: async (): Promise<{ shouldReEncrypt: boolean; result: string }> => {
+    throw new Error('no OS keychain in this test environment')
+  },
+  getSelectedStorageBackend: (): 'basic_text' => 'basic_text'
 }
 export const shell = {
   openExternal: async (_url: string): Promise<void> => {

@@ -49,14 +49,54 @@ import { join } from 'node:path'
  *   the in-memory secrets; while it stays unreadable, secret writes wait.
  * - Write failures are reported through `onError` (the renderer surfaces
  *   them); `flush()` writes everything pending — call it before quitting.
+ *
+ * The cipher is ASYNCHRONOUS (Electron 45 deprecated the synchronous
+ * `safeStorage` methods and removes them in 46), and its failures are split in
+ * two: `TransientCipherError` means "locked or not up yet — ask again",
+ * anything else means "these bytes will not open". NEITHER ever discards a
+ * stored value: a key that cannot be read stays in `secrets` / on disk / in
+ * `heldMigration` and is retried by the next read, so a locked keychain cannot
+ * turn into empty data or into a rewrite that proves the loss. Two more rules
+ * follow from that: a key this store has seen encrypted is never rewritten as
+ * plaintext while the cipher is away (that would quietly strip the protection
+ * off data that had it), and an entry the OS offers to re-key (`reEncrypt`) is
+ * re-encrypted and rewritten rather than left on a rotating key.
  */
 
+/** What one decrypt returned: the value, and what the OS wants done about its bytes. */
+export interface Decrypted {
+  plain: string
+  /**
+   * The OS key rotated (or the value was migrated off another provider), so
+   * these ciphertext bytes are owed a fresh encryption: the store re-encrypts
+   * and rewrites the entry instead of reading it on a stale key forever.
+   */
+  reEncrypt: boolean
+}
+
+/**
+ * A cipher failure the OS expects to outgrow — a locked keychain, a secret
+ * service that is still starting, a key provider that has not initialized.
+ * The store treats it as "not now": retry on the next read, report a lock,
+ * never drop the value.
+ */
+export class TransientCipherError extends Error {}
+
 export interface Cipher {
-  available(): boolean
-  /** plain → base64 ciphertext */
-  encrypt(value: string): string
-  /** base64 ciphertext → plain (throws when it can't) */
-  decrypt(stored: string): string
+  /** Whether the OS cipher can encrypt right now. */
+  available(): Promise<boolean>
+  /** plain → base64 ciphertext (rejects when it can't). */
+  encrypt(value: string): Promise<string>
+  /** base64 ciphertext → plain (rejects when it can't). */
+  decrypt(stored: string): Promise<Decrypted>
+  /**
+   * Linux/KDE only: read ciphertext the ASYNC provider cannot open because a
+   * sync-based build wrote it under a different wallet entry. Returning plain
+   * makes the store re-encrypt through the async path and rewrite the entry;
+   * returning null (or being absent) means "no rescue", and the value stays on
+   * disk unreadable. electron/electron#55760, gone with Electron 46.
+   */
+  legacyDecrypt?(stored: string): Promise<string | null>
 }
 
 /** What the renderer needs to know about secret persistence (Settings). */
@@ -65,6 +105,10 @@ export interface KeyStatus {
   encryptionAvailable: boolean
   /** Secret keys an older build left on disk unencrypted (`plain:…`). */
   unencryptedKeys: string[]
+  /** Stored values whose bytes will not open (moved machine, reset keychain, un-migrated Linux store). */
+  undecryptableKeys: string[]
+  /** True when a stored value could not be read because the OS keyring is locked or still starting. */
+  temporarilyLocked: boolean
 }
 
 export interface KvStoreOptions {
@@ -151,6 +195,30 @@ export class KvStore {
   /** Legacy `plain:…` secrets on load are reported once, through `log`. */
   private legacyPlainWarned = false
   /**
+   * Bulk keys still parked in the secure file because their value could not be
+   * decrypted yet. They are written back VERBATIM by every secure-file rewrite
+   * until a read finally moves them to their own file, so an unreadable value
+   * is never dropped from the file it is still the only copy of.
+   */
+  private readonly heldMigration = new Map<string, string>()
+  /** Keys whose stored bytes the cipher will not open (permanent): reported, never removed. */
+  private readonly undecryptable = new Set<string>()
+  /** A stored value hit a locked/starting keyring this session (retried, reported as a lock). */
+  private temporarilyLocked = false
+  /**
+   * Bulk keys known to be stored ENCRYPTED (read from an `e` file or written
+   * as one): while the cipher is away their file is left alone rather than
+   * rewritten as plaintext.
+   */
+  private readonly everEncrypted = new Set<string>()
+  /**
+   * Bulk keys whose write is on hold to avoid that downgrade, so the reason is
+   * logged once per key instead of on every pass.
+   */
+  private readonly heldWrites = new Set<string>()
+  /** The `cipher.available()` probe, asked once; cleared whenever a cipher call fails. */
+  private cipherProbe: Promise<boolean> | null = null
+  /**
    * bulk key → plain value, least recently used FIRST: the map order is the
    * eviction order. Only CLEAN values (the file on disk matches) and values
    * mid-flush live here; reads re-populate it, `enforceBudget` drains it.
@@ -209,7 +277,7 @@ export class KvStore {
 
   private async loadSecrets(): Promise<void> {
     const data = await this.readSecrets()
-    if (data) this.absorbSecrets(data)
+    if (data) await this.absorbSecrets(data)
     if (this.secretsDirty || this.dirtyBulk.size) this.schedule()
   }
 
@@ -260,9 +328,12 @@ export class KvStore {
   /**
    * Take the secure file's entries in. Keys already in memory win (they are
    * newer), keys removed in memory stay removed; bulk keys older builds kept
-   * there migrate out to their own files.
+   * there migrate out to their own files — and one that cannot be decrypted
+   * YET is held (`heldMigration`) so the rewrite below keeps its bytes instead
+   * of dropping the only copy.
    */
-  private absorbSecrets(data: Record<string, unknown>): void {
+  private async absorbSecrets(data: Record<string, unknown>): Promise<void> {
+    const reEncrypt: string[] = []
     for (const [key, stored] of Object.entries(data)) {
       if (typeof stored !== 'string') continue
       if (isSecretKey(key)) {
@@ -283,13 +354,19 @@ export class KvStore {
       // Migration: bulk data that older builds kept in the secure file. A
       // per-key file (loaded or evicted-lazy) is newer and wins; the value
       // is pending until its file lands, so it is cached and marked dirty.
-      const plain = this.decode(stored)
-      if (plain !== null && !this.onDisk.has(key) && !this.bulk.has(key)) {
-        this.remember(key, plain)
+      if (!this.onDisk.has(key) && !this.bulk.has(key)) {
+        const got = await this.decode(stored, key)
+        if (got === null) {
+          this.heldMigration.set(key, stored)
+          continue
+        }
+        this.remember(key, got.plain)
         this.dirtyBulk.add(key)
+        if (got.reEncrypt) reEncrypt.push(key)
       }
       this.secretsDirty = true
     }
+    for (const key of reEncrypt) this.queueReEncrypt(key)
   }
 
   /** The file was unreadable: try again, merging what is on disk under memory. */
@@ -297,7 +374,7 @@ export class KvStore {
     if (!this.secretsUnreadable) return true
     const data = await this.readSecrets()
     if (!data) return false
-    this.absorbSecrets(data)
+    await this.absorbSecrets(data)
     this.removedSecrets.clear()
     return true
   }
@@ -308,7 +385,9 @@ export class KvStore {
    * start has) are cached, newest first, until the budget is spent. The
    * rest are read back on demand, so a store larger than the budget costs
    * a directory listing and one read per file, not its whole byte count:
-   * a value that does not fit the budget is parsed and dropped on the spot.
+   * a value that cannot fit the budget is not even decrypted (a later get
+   * pays for that one), and a value that only the CIPHER cannot read stays
+   * a known key on disk instead of vanishing from the store.
    */
   private async loadBulk(): Promise<void> {
     let names: string[]
@@ -323,7 +402,8 @@ export class KvStore {
         .map(async (name) => {
           const file = join(this.bulkDir, name)
           try {
-            return { file, mtimeMs: (await stat(file)).mtimeMs }
+            const info = await stat(file)
+            return { file, mtimeMs: info.mtimeMs, size: info.size }
           } catch {
             return null // vanished mid-listing
           }
@@ -331,29 +411,44 @@ export class KvStore {
     )
     type Loaded = { key: string; plain: string; mtimeMs: number }
     const keep: Loaded[] = []
+    const reEncrypt: string[] = []
     let bytes = 0
     const ordered = files
-      .filter((f): f is { file: string; mtimeMs: number } => f !== null)
+      .filter((f): f is { file: string; mtimeMs: number; size: number } => f !== null)
       .sort((a, b) => b.mtimeMs - a.mtimeMs)
     for (const entry of ordered) {
       let plain: string | null = null
       let key: string | null = null
+      let ciphertext: string | null = null
       try {
         const parsed = JSON.parse(await readFile(entry.file, 'utf-8')) as BulkFile
         if (parsed && typeof parsed.k === 'string') {
           key = parsed.k
           if (typeof parsed.v === 'string') plain = parsed.v
-          else if (typeof parsed.e === 'string') plain = this.decode(parsed.e)
+          else if (typeof parsed.e === 'string') ciphertext = parsed.e
         }
       } catch {
         /* a torn or foreign file — skip it */
       }
-      if (key === null || plain === null) continue
+      if (key === null) continue
+      // An encrypted file is ours whatever the cipher then makes of its bytes,
+      // so the key is known — and owed its ciphertext — before the decrypt is
+      // even tried.
+      if (ciphertext !== null) this.everEncrypted.add(key)
       this.onDisk.add(key)
-      // Read freshest first, so the budget goes to the likeliest reuse; a
-      // value that does not fit the budget is dropped here, not cached and
-      // drained. (The first, freshest file is kept even alone over budget —
-      // same exemption enforceBudget gives it.)
+      // Read freshest first, so the budget goes to the likeliest reuse. The
+      // file size stands in for the value's cost here: reading a file that
+      // turns out not to fit is cheap, paying a decrypt for one that cannot fit
+      // is not. (The first, freshest file is kept even alone over budget — same
+      // exemption enforceBudget gives it.)
+      if (keep.length && bytes + entry.size * 2 > this.budget) continue
+      if (plain === null) {
+        if (ciphertext === null) continue
+        const got = await this.decode(ciphertext, key)
+        if (got === null) continue // unreadable right now: retried by the next read
+        plain = got.plain
+        if (got.reEncrypt) reEncrypt.push(key)
+      }
       if (keep.length && bytes + estimateBulkBytes(key, plain) > this.budget) continue
       keep.push({ key, plain, mtimeMs: entry.mtimeMs })
       bytes += estimateBulkBytes(key, plain)
@@ -362,6 +457,7 @@ export class KvStore {
     // map's insertion order is the eviction order.
     keep.sort((a, b) => a.mtimeMs - b.mtimeMs)
     for (const f of keep) this.remember(f.key, f.plain)
+    for (const key of reEncrypt) this.queueReEncrypt(key)
   }
 
   /** Cache a value known to be intact on disk (or about to be written), at the LRU's fresh end. */
@@ -399,17 +495,110 @@ export class KvStore {
     }
   }
 
-  /** Stored secret form → plain (null when it can't be decrypted). */
-  private decode(stored: string): string | null {
+  /**
+   * Whether the OS cipher can work, asked ONCE and remembered: every bulk
+   * write and every secret read would otherwise pay for a probe. The cache is
+   * dropped whenever a cipher call fails, so a keychain that came and went is
+   * re-asked instead of being believed forever.
+   */
+  private async cipherAvailable(): Promise<boolean> {
+    if (this.cipherProbe === null) {
+      // Never a rejection: a probe that cannot answer means "not now", and the
+      // callers below already have a path for that.
+      this.cipherProbe = this.opts.cipher.available().catch(() => false)
+    }
+    return this.cipherProbe
+  }
+
+  /** A cipher call just failed: the cached answer is no longer trustworthy. */
+  private forgetCipherProbe(): void {
+    this.cipherProbe = null
+  }
+
+  /**
+   * The OS offered a new key for these bytes (or the Linux migration read
+   * them): re-encrypt a BULK value from the cache on the next flush. Only a
+   * cached value is queued — a dirty bulk key whose value is not cached would
+   * be read as a removal by the flush and unlink the file.
+   */
+  private queueReEncrypt(key: string): void {
+    if (!this.bulk.has(key)) return
+    this.dirtyBulk.add(key)
+    this.schedule()
+  }
+
+  /** Replace a secret's ciphertext with one the OS's current key produced. */
+  private async reEncryptSecret(key: string, plain: string): Promise<void> {
+    try {
+      this.secrets.set(key, await this.encode(plain))
+      this.secretsDirty = true
+    } catch (err) {
+      // The old ciphertext still opens; keep it and say the rewrite failed.
+      this.forgetCipherProbe()
+      this.report(key, err, 're-encrypt')
+    }
+  }
+
+  /**
+   * Stored secret form → plain, for one key (null when it cannot be read right
+   * now). A failure never discards anything: the stored bytes stay where they
+   * are, the key is remembered as unreadable (`undecryptable`, reported by
+   * `keyStatus`) or as locked (`temporarilyLocked`), and the next read tries
+   * again — so a locked keychain cannot look like empty data.
+   */
+  private async decode(stored: string, key: string): Promise<Decrypted | null> {
     // A legacy `plain:` value (older build, no cipher) keeps working: strip
     // the marker and hand back the key — the user is warned, not orphaned.
-    if (stored.startsWith('plain:')) return stored.slice(6)
-    if (!this.opts.cipher.available()) return stored
-    try {
-      return this.opts.cipher.decrypt(stored)
-    } catch {
+    if (stored.startsWith('plain:')) return { plain: stored.slice(6), reEncrypt: false }
+    if (!(await this.cipherAvailable())) {
+      // What sits here is a ciphertext from a moment when there WAS a cipher
+      // (an older build's unprotected write carries a `plain:` marker), so it
+      // is unreadable-but-kept rather than a value to serve — handing back the
+      // base64 would send a blob out as the user's API key. Reporting a lock
+      // keeps the retry: availability is asked again next time.
+      this.forgetCipherProbe()
+      this.noteLocked()
       return null
     }
+    try {
+      const got = await this.opts.cipher.decrypt(stored)
+      this.undecryptable.delete(key)
+      // A read that works is the proof the lock is gone: the warning line the
+      // failure raised has nothing left to warn about.
+      this.temporarilyLocked = false
+      return got
+    } catch (err) {
+      this.forgetCipherProbe() // the probe may have been the lie; re-ask later
+      const transient = err instanceof TransientCipherError
+      if (!transient && this.opts.cipher.legacyDecrypt) {
+        // Linux/KDE: a sync-based build filed the key where the async provider
+        // does not look, so these bytes are still readable — read them once and
+        // let the re-encryption move them onto the async key (electron#55760).
+        try {
+          const plain = await this.opts.cipher.legacyDecrypt(stored)
+          if (plain !== null) {
+            this.undecryptable.delete(key)
+            return { plain, reEncrypt: true }
+          }
+        } catch {
+          /* neither provider opens it: reported below */
+        }
+      }
+      if (transient) this.noteLocked()
+      else if (!this.undecryptable.has(key)) {
+        this.undecryptable.add(key)
+        // Key names only: never the value, never the stored bytes.
+        this.opts.log?.(`stored value for ${key} cannot be decrypted; keeping it`)
+      }
+      return null
+    }
+  }
+
+  /** A stored value met a locked or still-starting keyring (reported once). */
+  private noteLocked(): void {
+    if (this.temporarilyLocked) return
+    this.temporarilyLocked = true
+    this.opts.log?.('the OS keyring is locked or still starting; stored values are on hold')
   }
 
   /**
@@ -418,7 +607,7 @@ export class KvStore {
    * `set`) — the old `plain:` write path would have left a BYOK key readable
    * on disk while the user believed the keychain protected it.
    */
-  private encode(value: string): string {
+  private async encode(value: string): Promise<string> {
     return this.opts.cipher.encrypt(value)
   }
 
@@ -431,18 +620,22 @@ export class KvStore {
       if (!this.secrets.has(key) && this.secretsUnreadable) await this.retrySecrets()
       const stored = this.secrets.get(key)
       if (stored === undefined) return null
-      const plain = this.decode(stored)
-      if (plain !== null) this.secretPlain.set(key, plain)
-      return plain
+      const got = await this.decode(stored, key)
+      if (got === null) return null
+      this.secretPlain.set(key, got.plain)
+      if (got.reEncrypt) await this.reEncryptSecret(key, got.plain)
+      return got.plain
     }
     return this.readBulk(key)
   }
 
   /**
    * Serve one bulk value: the cache first, then the per-key file of an
-   * evicted one (which re-enters the cache at the fresh end). A key with a
-   * pending write answers from memory alone — a value pending removal must
-   * not resurrect from the stale file still sitting on disk.
+   * evicted one (which re-enters the cache at the fresh end), then a value an
+   * older build left in the secure file and that this session could not read
+   * yet. A key with a pending write answers from memory alone — a value
+   * pending removal must not resurrect from the stale file still sitting on
+   * disk.
    */
   private async readBulk(key: string): Promise<string | null> {
     if (this.dirtyBulk.has(key) || this.inFlight.has(key)) return this.bulk.get(key) ?? null
@@ -451,34 +644,63 @@ export class KvStore {
       this.remember(key, hit) // touch: moves to the fresh end of the LRU
       return hit
     }
-    if (!this.onDisk.has(key)) return null // never set (or its file is gone): no probe
-    const plain = await this.readBulkFile(key)
-    if (plain === null) return null
+    if (!this.onDisk.has(key)) return this.readHeld(key) // no file: maybe still in the secure file
+    const got = await this.readBulkFile(key)
+    if (got === null) return null
     // A set or remove that landed during the read outranks the disk copy.
     if (this.dirtyBulk.has(key) || this.inFlight.has(key)) return this.bulk.get(key) ?? null
     if (!this.onDisk.has(key)) return null // its removal flushed mid-read
-    this.remember(key, plain)
+    this.remember(key, got.plain)
     this.enforceBudget()
-    return plain
+    if (got.reEncrypt) this.queueReEncrypt(key)
+    return got.plain
   }
 
-  /** Read one bulk file; a missing or torn one takes the key out of `onDisk`. */
-  private async readBulkFile(key: string): Promise<string | null> {
+  /**
+   * A bulk value still parked in the secure file: readable now means it moves
+   * out (cached, marked for its own file, and released from the secure rewrite
+   * that has been carrying it verbatim). Unreadable still means it stays put.
+   */
+  private async readHeld(key: string): Promise<string | null> {
+    const stored = this.heldMigration.get(key)
+    if (stored === undefined) return null
+    const got = await this.decode(stored, key)
+    if (got === null) return null
+    this.heldMigration.delete(key)
+    this.secretsDirty = true // it leaves the secure file once its own file lands
+    this.remember(key, got.plain)
+    this.dirtyBulk.add(key)
+    this.enforceBudget()
+    if (got.reEncrypt) this.queueReEncrypt(key)
+    return got.plain
+  }
+
+  /**
+   * Read one bulk file. A missing, foreign or torn one takes the key out of
+   * `onDisk` — those bytes are genuinely not there. A value the cipher will not
+   * open does NOT: the file is on disk, the key is known, and the next read
+   * tries again once the keyring is back.
+   */
+  private async readBulkFile(key: string): Promise<Decrypted | null> {
+    let parsed: BulkFile
     try {
-      const parsed = JSON.parse(
+      parsed = JSON.parse(
         await readFile(join(this.bulkDir, bulkFileName(key)), 'utf-8')
       ) as BulkFile
-      if (parsed && typeof parsed.k === 'string' && parsed.k === key) {
-        if (typeof parsed.v === 'string') return parsed.v
-        if (typeof parsed.e === 'string') {
-          const plain = this.decode(parsed.e)
-          if (plain !== null) return plain
-        }
-      }
     } catch {
-      /* gone or torn */
+      this.onDisk.delete(key) // gone or torn
+      return null
     }
-    this.onDisk.delete(key)
+    if (!parsed || typeof parsed.k !== 'string' || parsed.k !== key) {
+      this.onDisk.delete(key) // foreign file
+      return null
+    }
+    if (typeof parsed.v === 'string') return { plain: parsed.v, reEncrypt: false }
+    if (typeof parsed.e === 'string') {
+      this.everEncrypted.add(key)
+      return this.decode(parsed.e, key)
+    }
+    this.onDisk.delete(key) // neither form: nothing readable here
     return null
   }
 
@@ -490,9 +712,20 @@ export class KvStore {
   async set(key: string, value: string): Promise<void> {
     await this.load()
     if (isSecretKey(key)) {
-      if (this.opts.cipher.available()) {
-        this.secrets.set(key, this.encode(value))
-        this.secretsDirty = true
+      if (await this.cipherAvailable()) {
+        try {
+          this.secrets.set(key, await this.encode(value))
+          this.secretsDirty = true
+          this.undecryptable.delete(key) // a fresh save is a fresh start for this key
+        } catch (err) {
+          // The OS refused to ENCRYPT: keep exactly what the no-cipher branch
+          // below promises (this session only) and drop the older stored copy,
+          // so a stale key cannot resurface on the next start claiming to be
+          // the saved one. The save is reported, never silently lost.
+          this.forgetCipherProbe()
+          if (this.secrets.delete(key)) this.secretsDirty = true
+          this.report(key, err, 'encrypt')
+        }
       } else {
         // No OS cipher: refuse to write the secret in plaintext. The value
         // lives in `secretPlain` for this session (every read of it — this
@@ -506,6 +739,7 @@ export class KvStore {
     } else {
       // Cached at the fresh end and marked dirty BEFORE the budget drain:
       // this value exists only in memory until the debounce writes it.
+      if (this.heldMigration.delete(key)) this.secretsDirty = true // its own file replaces it
       this.remember(key, value)
       this.dirtyBulk.add(key)
       this.enforceBudget()
@@ -518,14 +752,19 @@ export class KvStore {
     if (isSecretKey(key)) {
       if (this.secrets.delete(key)) this.secretsDirty = true
       this.secretPlain.delete(key)
+      this.undecryptable.delete(key)
       if (this.secretsUnreadable) {
         this.removedSecrets.add(key)
         this.secretsDirty = true
       }
     } else {
       // The tombstone rides the flush; the value (if still cached) leaves
-      // the budget accounting with it, the file on the next pass.
+      // the budget accounting with it, the file on the next pass. A value an
+      // older build left in the secure file is released here too: removing it
+      // is the user's call, so its held bytes may finally leave that file.
+      if (this.heldMigration.delete(key)) this.secretsDirty = true
       this.drop(key)
+      this.undecryptable.delete(key)
       this.dirtyBulk.add(key)
     }
     this.schedule()
@@ -543,12 +782,18 @@ export class KvStore {
     }
     // Cached bulk values, then the evicted ones: storage management sizes
     // every key, so a value back on disk is read from it — read-only, the
-    // cache (and the budget) stays untouched.
+    // cache (and the budget) stays untouched, and so does any re-encryption
+    // the OS may ask for (a size scan is not the place to rewrite).
     for (const entry of this.bulk) out.push(entry)
     for (const key of this.onDisk) {
       if (this.bulk.has(key) || this.dirtyBulk.has(key) || this.inFlight.has(key)) continue
-      const plain = await this.readBulkFile(key)
-      if (plain !== null) out.push([key, plain])
+      const got = await this.readBulkFile(key)
+      if (got !== null) out.push([key, got.plain])
+    }
+    for (const [key, stored] of this.heldMigration) {
+      if (this.bulk.has(key) || this.dirtyBulk.has(key) || this.inFlight.has(key)) continue
+      const got = await this.decode(stored, key)
+      if (got !== null) out.push([key, got.plain])
     }
     return out
   }
@@ -574,16 +819,22 @@ export class KvStore {
 
   /**
    * Secret-persistence status for the UI (Settings): whether a save can be
-   * encrypted at all right now, and which keys an older build left on disk
-   * unencrypted. The renderer translates both into a warning line.
+   * encrypted at all right now, which keys an older build left on disk
+   * unencrypted, which stored values will not open (kept, but the user has to
+   * save again), and whether the keyring is only locked. The renderer turns
+   * each into one warning line.
    */
   async keyStatus(): Promise<KeyStatus> {
     await this.load()
     return {
-      encryptionAvailable: this.opts.cipher.available(),
+      encryptionAvailable: await this.cipherAvailable(),
       unencryptedKeys: [...this.secrets.entries()]
         .filter(([, stored]) => stored.startsWith('plain:'))
-        .map(([key]) => key)
+        .map(([key]) => key),
+      undecryptableKeys: [...this.undecryptable].filter(
+        (key) => this.secrets.has(key) || this.onDisk.has(key) || this.heldMigration.has(key)
+      ),
+      temporarilyLocked: this.temporarilyLocked
     }
   }
 
@@ -649,6 +900,13 @@ export class KvStore {
       }
       this.secretsDirty = false
       const data: Record<string, string> = Object.fromEntries(this.secrets)
+      // A bulk entry an older build left here that this session could not read
+      // yet goes back VERBATIM: it still owes its own file, and dropping it
+      // from the only place its bytes exist would turn a locked keychain into
+      // lost data.
+      for (const [key, stored] of this.heldMigration) {
+        if (!this.onDisk.has(key)) data[key] = stored
+      }
       try {
         await atomicWrite(this.securePath, JSON.stringify(data))
       } catch (err) {
@@ -661,32 +919,52 @@ export class KvStore {
   /** Write (or unlink) one bulk key; `value` is the snapshot the pass captured. */
   private async writeBulk(key: string, value: string | undefined): Promise<boolean> {
     const file = join(this.bulkDir, bulkFileName(key))
+    let body: BulkFile
     try {
       if (value === undefined) {
         await unlink(file).catch((err: NodeJS.ErrnoException) => {
           if (err.code !== 'ENOENT') throw err
         })
         this.onDisk.delete(key)
+        this.everEncrypted.delete(key)
         return true
       }
       // Encrypted whenever the cipher is there (every bulk value may hold
-      // records); plain only where the OS offers no cipher at all.
-      const body: BulkFile = this.opts.cipher.available()
-        ? { k: key, e: this.opts.cipher.encrypt(value) }
-        : { k: key, v: value }
+      // records); plain only where the OS offers no cipher at all — and never
+      // for a key this store has seen encrypted, where a keychain that is only
+      // AWAY would otherwise rewrite protected data as readable plaintext.
+      // Holding the write keeps the value dirty: the next pass with a cipher
+      // lands it, and the file on disk stays the intact older copy until then.
+      if (await this.cipherAvailable()) {
+        body = { k: key, e: await this.opts.cipher.encrypt(value) }
+      } else if (this.everEncrypted.has(key)) {
+        this.forgetCipherProbe()
+        this.noteLocked()
+        this.dirtyBulk.add(key)
+        if (!this.heldWrites.has(key)) {
+          this.heldWrites.add(key)
+          this.opts.log?.(`not rewriting ${key} as plaintext: it is stored encrypted`)
+        }
+        return false
+      } else {
+        body = { k: key, v: value }
+      }
       await atomicWrite(file, JSON.stringify(body))
       this.onDisk.add(key)
+      this.heldWrites.delete(key)
+      if ('e' in body) this.everEncrypted.add(key)
       return true
     } catch (err) {
+      this.forgetCipherProbe()
       this.dirtyBulk.add(key) // retried on the next pass
       this.report(key, err)
       return false
     }
   }
 
-  private report(key: string, err: unknown): void {
+  private report(key: string, err: unknown, action = 'write'): void {
     const error = err instanceof Error ? err : new Error(String(err))
-    this.opts.log?.(`storage write failed for ${key}: ${error.message}`)
+    this.opts.log?.(`storage ${action} failed for ${key}: ${error.message}`)
     try {
       this.opts.onError?.(key, error)
     } catch {

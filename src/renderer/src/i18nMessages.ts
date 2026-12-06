@@ -223,6 +223,10 @@ const ko = {
     'OS 키체인을 사용할 수 없어 이 키를 저장해도 이번 실행 동안만 유지되고, 종료하면 사라집니다. OS 키링을 설정하면(또는 키체인을 지원하는 기기를 사용하면) 키가 안전하게 저장됩니다.',
   'set.keyLegacyPlain':
     '이전 버전이 이 키를 암호화하지 않은 채 디스크에 저장했습니다 — 계속 동작하지만 보호되지는 않습니다. OS 키체인을 사용할 수 있는 상태에서 다시 저장하면 암호화됩니다.',
+  'set.keyTemporarilyLocked':
+    'OS 키체인이 잠겨 있어 저장된 키를 지금 읽지 못합니다 — 아무것도 지워지지 않았고 저장된 값은 그대로 남아, 키체인을 잠금 해제하거나 앱을 다시 시작하면 돌아옵니다.',
+  'set.keyUndecryptable':
+    '저장된 값을 복호화할 수 없습니다 — 기기를 옮기거나 키체인이 초기화되면 저장해 둔 키가 열리지 않습니다. 다시 저장하면 새 키로 암호화되어 보관되고, 그동안 기존 값은 지우지 않고 남겨 둡니다.',
   'set.partScreens': '화면 캐시',
   'set.partViews': '마지막 화면',
   'set.partHistory': '기록',
@@ -625,6 +629,10 @@ const en: Record<MessageKey, string> = {
     'The OS keychain is unavailable — a saved key is kept for this session only and is gone when you quit. Set up the OS keyring (or use a machine with keychain support) to keep it.',
   'set.keyLegacyPlain':
     'An older version saved this key on disk unencrypted — it still works, but anyone who can read the file sees it. Save it again with the OS keychain available to protect it.',
+  'set.keyTemporarilyLocked':
+    'The OS keychain is locked — a stored key cannot be read right now. Nothing was deleted: the stored value stays as it is and comes back when the keychain unlocks (or after a restart).',
+  'set.keyUndecryptable':
+    'A stored value could not be decrypted — moving this machine or resetting its keychain leaves saved keys unopenable. Save the key again to re-encrypt it; until then the old bytes are kept, not dropped.',
   'set.partScreens': 'screen cache',
   'set.partViews': 'last view',
   'set.partHistory': 'history',
@@ -1016,6 +1024,10 @@ const zh: Record<MessageKey, string> = {
     '系统钥匙串不可用 — 保存的密钥仅在本次运行期间有效，退出后即被清除。配置系统钥匙串（或使用支持钥匙串的设备）后即可安全保存。',
   'set.keyLegacyPlain':
     '旧版本曾将此密钥未加密地存于磁盘 — 仍可正常使用，但任何能读取该文件的人都能看到它。在系统钥匙串可用时重新保存即可加密。',
+  'set.keyTemporarilyLocked':
+    '系统钥匙串已锁定 — 暂时无法读取已保存的密钥。任何内容都未被删除：已保存的值原样保留，钥匙串解锁（或重新启动应用）后即可恢复。',
+  'set.keyUndecryptable':
+    '无法解密已保存的内容 — 更换设备或重置钥匙串后，已保存的密钥将无法打开。请重新保存密钥以重新加密；在此之前原有数据会被保留而不会被删除。',
   'set.partScreens': '画面缓存',
   'set.partViews': '最后视图',
   'set.partHistory': '历史',
@@ -1402,6 +1414,10 @@ const ja: Record<MessageKey, string> = {
     'OS キーチェーンを利用できないため、このキーを保存してもこのセッション中だけ保持され、終了すると消えます。OS キーリングを設定するか、キーチェーン対応の端末を使えば安全に保存できます。',
   'set.keyLegacyPlain':
     '古いバージョンがこのキーを暗号化せずにディスクへ保存しました — 引き続き使えますが、ファイルを読める人には見えます。OS キーチェーンが使える状態で再保存すると暗号化されます。',
+  'set.keyTemporarilyLocked':
+    'OS キーチェーンがロックされているため、保存済みのキーを今すぐ読み込めません — 削除されたものはなく、そのまま保持され、ロックを解除するか再起動すれば戻ります。',
+  'set.keyUndecryptable':
+    '保存済みの値を復号できませんでした — 端末の移動やキーチェーンのリセットで保存済みのキーが開けなくなることがあります。再保存すれば新しいキーで暗号化され、それまで既存の値は消さずに保持されます。',
   'set.partScreens': '画面キャッシュ',
   'set.partViews': '最後の表示',
   'set.partHistory': '履歴',
@@ -1803,6 +1819,10 @@ const ru: Record<MessageKey, string> = {
     'Связка ключей ОС недоступна — сохранённый ключ живёт только до выхода из приложения. Настройте связку ключей ОС (или используйте устройство с её поддержкой), чтобы сохранить его надёжно.',
   'set.keyLegacyPlain':
     'Старая версия сохранила этот ключ на диске без шифрования — он работает, но доступен всем, кто читает файл. Сохраните его заново при доступной связке ключей, чтобы зашифровать.',
+  'set.keyTemporarilyLocked':
+    'Связка ключей ОС заблокирована — сохранённый ключ сейчас не читается. Ничего не удалено: сохранённое значение осталось на месте и вернётся после разблокировки (или перезапуска).',
+  'set.keyUndecryptable':
+    'Сохранённое значение не удалось расшифровать — после переноса устройства или сброса связки ключей сохранённые ключи не открываются. Сохраните ключ заново, чтобы зашифровать его снова; старые байты пока сохраняются, а не удаляются.',
   'set.partScreens': 'кэш экранов',
   'set.partViews': 'последний вид',
   'set.partHistory': 'история',
