@@ -245,7 +245,9 @@
   /* The centered `.app-bar-edit` (z 2) overlaps this cluster's left tail
      while a turn streams (status text + stop + chips make the row wide).
      The actions own the top layer: they are the controls of the moment,
-     and a stop button the edit box can swallow is not a control at all. */
+     and a stop button the edit box can swallow is not a control at all.
+     On low viewports the composer takes its own row instead (stacking
+     rule under `.app-bar-edit`), so nothing overlaps in the first place. */
   position: relative;
   z-index: 3;
 }
@@ -263,7 +265,10 @@
 }
 
 /* Live "change this screen" composer, absolutely centered in the app bar.
-   Opaque and above the title, so it may overlap it while focused. */
+   Opaque and above the title, so it may overlap it while focused — a
+   trade the wide bar can afford: the actions keep their own ground and
+   half a click never lands on the wrong icon. On low viewports it cannot
+   (see the stacking rule below). */
 .app-bar-edit {
   position: absolute;
   left: 50%;
@@ -275,6 +280,39 @@
 @media (max-width: 1023px) {
   .app-bar-edit {
     width: min(300px, 38%);
+  }
+}
+/* Low viewport — a landscape web window (800x360), an Android tablet
+   (2400x1080 draws as ~1200 CSS px wide, ~540 tall), or any desktop
+   window shrunk short (and it stays short with the IME open). There the
+   centered box would cover the title AND the action cluster's left tail
+   — the 0.7.0 field report measured 4200px² over the title and the
+   input's right half under the icons, where a tap opened an action
+   instead of placing the caret. The bar therefore stacks: row 1 keeps
+   the back pair, the title and the actions, row 2 carries the composer
+   full-width. Zero intersections, no covered clicks; the hit-44 squares
+   of row 1 reach 6px past their buttons and the 8px row gap absorbs
+   that with room to spare, so the input keeps its whole top edge. The
+   composer is already `order`ed after the actions for the wrap point;
+   the tab order follows the DOM (the composer sits before the actions)
+   and does not change. Below 640px wide the composer is the phone modal
+   instead. */
+@media (min-width: 640px) and (max-height: 640px) {
+  .app-bar {
+    flex-wrap: wrap;
+    padding-block: 6px;
+    row-gap: 8px;
+  }
+  .app-bar-actions {
+    order: 1;
+  }
+  .app-bar-edit {
+    position: static;
+    transform: none;
+    order: 2;
+    flex: 0 1 100%;
+    width: auto;
+    min-width: 0;
   }
 }
 
