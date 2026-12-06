@@ -70,7 +70,10 @@ import { join } from 'node:path'
  *    rewritten as plaintext while the cipher is away. Symmetrically, a secret
  *    is newly written as plaintext only where its OWN stored entry already
  *    was one (a legacy `plain:…`): a brand-new secret never first touches
- *    disk unencrypted.
+ *    disk unencrypted. A deferred removal is recorded by NAME in
+ *    `kv/pending-removals.json` (names only — never a value, never
+ *    ciphertext), so a restart cannot resurrect a key the user deleted: every
+ *    later load retries the removal and keeps the name while the lock holds.
  * 4. Every ciphertext the store is about to persist — a plain write, a
  *    key-rotation rewrite, or the Linux/KDE rescue (`legacyDecrypt`) — is
  *    verified by DECRYPTING IT BACK (`encryptVerified`) before anything is
@@ -207,6 +210,12 @@ const SECURE_FILE = 'secure-store.json'
 /** Original ciphertexts rescued from the sync wallet, kept until a later run reads their replacements. */
 const PRE_ASYNC_FILE = 'secure-store.pre-async.json'
 const BULK_DIR = 'kv'
+/**
+ * Removals a locked keyring deferred, kept across restarts: a JSON array of
+ * KEY NAMES only — never a value, never ciphertext — so this file can leak a
+ * deleted key's name, never what it held.
+ */
+const PENDING_REMOVALS_FILE = 'pending-removals.json'
 
 /** One bulk file per key; the name is a hash so any key is a safe filename. */
 export function bulkFileName(key: string): string {
@@ -259,7 +268,9 @@ export class KvStore {
   /**
    * Keys the user removed while their stored copy was unreadable. The bytes
    * stay (removing them would be a cipher failure posing as a delete); the
-   * first later read that opens them applies the removal for real.
+   * first later read that opens them applies the removal for real. The set is
+   * mirrored to `kv/pending-removals.json` (names only) so a restart neither
+   * resurrects the key nor forgets the delete — the next load retries it.
    */
   private readonly lockedRemovals = new Set<string>()
   /**
@@ -328,15 +339,24 @@ export class KvStore {
     return join(this.opts.dir, BULK_DIR)
   }
 
+  private get pendingRemovalsPath(): string {
+    return join(this.bulkDir, PENDING_REMOVALS_FILE)
+  }
+
   private load(): Promise<void> {
     if (!this.loaded) this.loaded = this.doLoad()
     return this.loaded
   }
 
   private async doLoad(): Promise<void> {
+    // The deferred-removal names load FIRST: from here on those keys read as
+    // gone, and every path that could rewrite or drop their bytes knows they
+    // are owed a removal until the settle pass below lands it.
+    await this.loadPendingRemovals()
     await this.loadBulk()
     await this.loadSecrets()
     await this.settlePreAsyncBackups()
+    await this.settlePendingRemovals()
   }
 
   private async loadSecrets(): Promise<void> {
@@ -403,9 +423,12 @@ export class KvStore {
       if (isSecretKey(key)) {
         // In-memory wins (newer), including session-only secrets: a disk copy
         // of a key whose newer value is a pending save is exactly the stale
-        // value the session replaced, and must not resurrect over it.
-        const inMemory =
-          this.secrets.has(key) || this.secretPlain.has(key) || this.lockedRemovals.has(key)
+        // value the session replaced, and must not resurrect over it. A
+        // pending removal is deliberately NOT part of this check: the entry
+        // has to load and ride rewrites verbatim until the settle (or a read)
+        // can open it — dropping an unopened value because a name said so
+        // would let one stale pending file erase a re-saved key.
+        const inMemory = this.secrets.has(key) || this.secretPlain.has(key)
         if (!inMemory && !this.removedSecrets.has(key)) this.secrets.set(key, stored)
         if (stored.startsWith('plain:') && !this.legacyPlainWarned) {
           this.legacyPlainWarned = true
@@ -416,10 +439,19 @@ export class KvStore {
         }
         continue
       }
+      // A removal this run loaded from the pending file (or the session
+      // already deferred): the entry is the held copy — keep it verbatim
+      // through rewrites; the settle/read path drops it once a read can open
+      // it. A key that already has its own file keeps the old rule: the file
+      // supersedes this stale secure-file copy, whatever the deferral says.
+      if (this.lockedRemovals.has(key) && !this.onDisk.has(key) && !this.bulk.has(key)) {
+        this.heldMigration.set(key, stored)
+        continue
+      }
       // Migration: bulk data that older builds kept in the secure file. A
       // per-key file (loaded or evicted-lazy) is newer and wins; the value
       // is pending until its file lands, so it is cached and marked dirty.
-      if (!this.onDisk.has(key) && !this.bulk.has(key) && !this.lockedRemovals.has(key)) {
+      if (!this.onDisk.has(key) && !this.bulk.has(key)) {
         const got = await this.readStored(stored, key)
         if (got.state !== 'ok') {
           this.heldMigration.set(key, stored)
@@ -918,7 +950,9 @@ export class KvStore {
 
   private async doSet(key: string, value: string): Promise<void> {
     await this.load()
-    this.lockedRemovals.delete(key) // a fresh save outranks a removal that could not land
+    // A fresh save outranks a removal that could not land — and its persisted
+    // name goes with the deferral, or the next start would delete this save.
+    if (this.lockedRemovals.delete(key)) await this.persistPendingRemovals()
     if (isSecretKey(key)) {
       if (await this.cipherAvailable()) {
         try {
@@ -988,9 +1022,11 @@ export class KvStore {
         // as the user's choice, so the removal waits: the entry is served as
         // gone, kept verbatim by rewrites, and dropped by the first read that
         // can open it. (The failed read already reported the key; the deferral
-        // itself adds nothing to report.)
+        // itself adds nothing to report.) The name is written down too — a
+        // restart must not resurrect the key the user deleted.
         this.lockedRemovals.add(key)
         this.noteLocked()
+        await this.persistPendingRemovals()
         return
       }
       if (this.secrets.delete(key)) this.secretsDirty = true
@@ -1008,12 +1044,14 @@ export class KvStore {
         const got = await this.readBulkFile(key)
         if (got.state === 'undecryptable') {
           this.lockedRemovals.add(key)
+          await this.persistPendingRemovals()
           return
         }
       } else if (!this.bulk.has(key) && this.heldMigration.has(key)) {
         const got = await this.readStored(this.heldMigration.get(key)!, key)
         if (got.state !== 'ok') {
           this.lockedRemovals.add(key)
+          await this.persistPendingRemovals()
           return
         }
       }
@@ -1049,6 +1087,132 @@ export class KvStore {
       this.dirtyBulk.add(key) // dirty without a cached value = unlink on the next pass
     }
     this.schedule()
+    await this.persistPendingRemovals() // the applied removal leaves the pending list too
+  }
+
+  /**
+   * Names whose removal a locked keyring deferred, read BEFORE anything else
+   * loads so a key deleted in an earlier run serves as gone while its bytes
+   * wait for the settle pass below. A file that will not open or will not
+   * parse is ignored with one log line (names only — never values): the worst
+   * case stays the pre-persistence bug (a deleted key reappears), never loss.
+   */
+  private async loadPendingRemovals(): Promise<void> {
+    let raw: string
+    try {
+      raw = await readFile(this.pendingRemovalsPath, 'utf-8')
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT')
+        this.opts.log?.(`pending removals unreadable: ${(err as Error).message}`)
+      return
+    }
+    let names: unknown
+    try {
+      names = JSON.parse(raw)
+    } catch {
+      names = null
+    }
+    if (!Array.isArray(names)) {
+      this.opts.log?.('pending removals were corrupt; starting with an empty list')
+      return
+    }
+    for (const name of names) if (typeof name === 'string') this.lockedRemovals.add(name)
+  }
+
+  /**
+   * Try to land every loaded pending removal now that the store is read. The
+   * user's decision is on file; the rule that bytes go only with their
+   * contents known still holds: a value this run can open (or one already
+   * gone) is deleted for real, one the keyring still holds stays on the list
+   * for the next start. What survives is written back — names only, and no
+   * file at all once nothing is pending.
+   */
+  private async settlePendingRemovals(): Promise<void> {
+    for (const key of [...this.lockedRemovals]) await this.finalizePendingRemoval(key)
+    if (this.secretsDirty || this.dirtyBulk.size) this.schedule()
+    await this.persistPendingRemovals()
+  }
+
+  /**
+   * One pending name: verify its bytes are openable (or absent), then delete.
+   * The return says whether the removal landed — false means the keyring (or
+   * an outside file lock) still holds, so the name waits for the next start.
+   */
+  private async finalizePendingRemoval(key: string): Promise<boolean> {
+    if (isSecretKey(key)) {
+      // The whole secure file is unreadable: nothing here is knowable, keep
+      // the name. (If the file opens later this session, the merge loads the
+      // entry and rewrites carry it verbatim; a read then applies the removal.)
+      if (this.secretsUnreadable) return false
+      const stored = this.secrets.get(key)
+      if (stored !== undefined) {
+        const got = await this.readStored(stored, key)
+        if (got.state !== 'ok') return false // still locked: the bytes (and the name) stay
+        this.secrets.delete(key)
+        this.secretsDirty = true
+      }
+    } else {
+      if (this.onDisk.has(key) || this.bulk.has(key)) {
+        const got = await this.readBulkFile(key)
+        if (got.state === 'undecryptable') return false
+        try {
+          await unlink(join(this.bulkDir, bulkFileName(key)))
+        } catch (err) {
+          // Already gone satisfies the removal; a file something else holds
+          // (EBUSY/EPERM) keeps the name for the next start.
+          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+            this.opts.log?.(`pending removal could not delete ${key}: ${(err as Error).message}`)
+            return false
+          }
+        }
+      }
+      const held = this.heldMigration.get(key)
+      if (held !== undefined) {
+        const got = await this.readStored(held, key)
+        if (got.state !== 'ok') return false
+        this.heldMigration.delete(key)
+        this.secretsDirty = true
+      }
+    }
+    this.lockedRemovals.delete(key)
+    this.undecryptable.delete(key)
+    this.lockedKeys.delete(key)
+    this.secretPlain.delete(key)
+    this.onDisk.delete(key)
+    this.everEncrypted.delete(key)
+    this.drop(key)
+    this.clearLockedNoticeIfSettled()
+    return true
+  }
+
+  /** Chains `persistPendingRemovals` so one mirror write is in flight; it never rejects. */
+  private pendingRemovalsWrite: Promise<void> = Promise.resolve()
+
+  /**
+   * Mirror `lockedRemovals` to disk: names only, atomic, 0600, and no file at
+   * all once nothing is pending. Writes are chained and snapshot at write
+   * time, so two deferrals landing together cannot undo each other. Failure
+   * is one log line: the session still serves the removal, and losing the
+   * mirror only restores the pre-persistence bug (a deleted key reappears),
+   * never data loss.
+   */
+  private persistPendingRemovals(): Promise<void> {
+    const run = this.pendingRemovalsWrite.then(async () => {
+      try {
+        if (this.lockedRemovals.size === 0) {
+          await unlink(this.pendingRemovalsPath).catch((err: NodeJS.ErrnoException) => {
+            if (err.code !== 'ENOENT') throw err
+          })
+          return
+        }
+        await mkdir(this.bulkDir, { recursive: true })
+        await atomicWrite(this.pendingRemovalsPath, JSON.stringify([...this.lockedRemovals]))
+      } catch (err) {
+        this.opts.log?.(`pending removals not persisted: ${(err as Error).message}`)
+      }
+    })
+    this.pendingRemovalsWrite = run
+    return run
   }
 
   async entries(): Promise<Array<[string, string]>> {
