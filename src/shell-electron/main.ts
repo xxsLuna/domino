@@ -554,6 +554,12 @@ if (!gotLock) {
       requireTrusted(e.sender)
       return checkForUpdate()
     })
+    // The Settings info section shows the app's own version — the value the
+    // app process runs (`app.getVersion()`), not a build-time guess.
+    ipcMain.handle('update:version', (e) => {
+      requireTrusted(e.sender)
+      return app.getVersion()
+    })
     ipcMain.on('update:install', (event) => {
       if (!trustedSender(event.sender)) return
       const send = (channel: string, payload: unknown): void => {

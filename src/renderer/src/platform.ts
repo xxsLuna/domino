@@ -68,6 +68,8 @@ export type UpdateProgress =
 
 interface UpdateBridge {
   check(): Promise<UpdateInfo | null>
+  /** Present on the desktop bridge: the app process's own `app.getVersion()`. */
+  version?(): Promise<string>
   install(onProgress: (p: UpdateProgress) => void, onError: (message: string) => void): void
   cancel(): void
   openReleases(): void

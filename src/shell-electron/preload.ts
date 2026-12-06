@@ -43,8 +43,10 @@ export interface DominoBridge {
   /** Filesystem path of a dropped/picked File (File.path is gone since Electron 32). */
   pathForFile(file: File): string
   update: {
-    /** Newer GitHub release for this platform, or null. */
+    /** Newer GitHub release for this platform, or null. Rejects when the check fails. */
     check(): Promise<UpdateInfo | null>
+    /** The running app version, straight from the app process (`app.getVersion()`). */
+    version(): Promise<string>
     /** Download, install and relaunch; progress and errors arrive via the callbacks. */
     install(onProgress: (p: UpdateProgress) => void, onError: (message: string) => void): void
     /**
@@ -108,6 +110,7 @@ const bridge: DominoBridge = {
   pathForFile: (file) => webUtils.getPathForFile(file),
   update: {
     check: () => ipcRenderer.invoke('update:check'),
+    version: () => ipcRenderer.invoke('update:version'),
     install: (onProgress, onError) => {
       const progress = (_e: IpcRendererEvent, p: UpdateProgress): void => {
         // A cancelled download ends the exchange: the modal returns to

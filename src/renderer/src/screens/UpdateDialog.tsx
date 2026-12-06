@@ -1,5 +1,5 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useState } from 'react'
-import { Button, ProgressBar, Spinner, Modal } from '@heroui/react'
+import { Button, ProgressBar, Spinner, Modal, toast } from '@heroui/react'
 import { Icon } from '@core/ui/icons'
 import { isNewer, RELEASES_REPO, RELEASES_URL } from '@core/version'
 import type { UpdateInfo, UpdateProgress } from '../platform'
@@ -31,7 +31,9 @@ function mobileSource(): UpdateSource | null {
       const res = await fetch(`https://api.github.com/repos/${RELEASES_REPO}/releases/latest`, {
         headers: { accept: 'application/vnd.github+json' }
       })
-      if (!res.ok) return null
+      // A failed lookup is an error, not "no update": the caller must be able
+      // to tell the two apart (B1).
+      if (!res.ok) throw new Error(`GitHub API ${res.status}`)
       const rel = (await res.json()) as {
         tag_name: string
         body?: string
@@ -87,13 +89,21 @@ function sourceHost(url: string): string {
   }
 }
 
+/**
+ * The three honest outcomes of one update check: an update was found (the
+ * dialog opens), the app is on the newest version, or the check itself
+ * failed — failure says so instead of hiding behind "you are up to date".
+ */
+export type UpdateCheckOutcome = 'update' | 'latest' | 'failed'
+
 export interface UpdateDialogHandle {
   /**
    * Settings › info/update › "check for updates": asks the updater again and
-   * opens the dialog even for a version "later" skipped. True = an update was
-   * found (the dialog is open); false = nothing new, or no updater here.
+   * opens the dialog even for a version "later" skipped. The dialog opens
+   * only on 'update'; 'failed' is reported as a toast + console line (B1),
+   * never as a dialog with a retry button (that button is for install runs).
    */
-  check(): Promise<boolean>
+  check(): Promise<UpdateCheckOutcome>
 }
 
 function NoteLineView({
@@ -189,36 +199,49 @@ export const UpdateDialog = forwardRef<UpdateDialogHandle>(function UpdateDialog
     setState({ kind: 'available', info })
   }, [])
 
-  // The launch check runs after render and never blocks the app; offline or
-  // rate-limited checks simply show nothing.
+  // B1: a check that could not complete says so — a toast and a console line,
+  // never a dialog and never the "you are up to date" note in Settings.
+  const reportFailure = useCallback((err: unknown): 'failed' => {
+    console.error('[update] check failed:', err instanceof Error ? err.message : String(err))
+    toast.danger(t('up.checkFailed'))
+    return 'failed'
+  }, [])
+
+  // The launch check runs after render and never blocks the app; a failed
+  // check gets its one toast and is otherwise left alone.
   useEffect(() => {
     if (!source) return
     let alive = true
     source
       .check()
       .then((info) => alive && info && !isSkipped(info.version) && openWith(info))
-      .catch(() => {
-        /* silent: an update check must never become an error banner */
+      .catch((err: unknown) => {
+        if (alive) reportFailure(err)
       })
     return () => {
       alive = false
     }
-  }, [source, openWith])
+  }, [source, openWith, reportFailure])
 
   useImperativeHandle(
     ref,
     () => ({
-      async check(): Promise<boolean> {
-        if (!source) return false
-        const info = await source.check().catch(() => null)
-        if (!info) return false
+      async check(): Promise<UpdateCheckOutcome> {
+        if (!source) return 'failed'
+        let info: UpdateInfo | null
+        try {
+          info = await source.check()
+        } catch (err) {
+          return reportFailure(err)
+        }
+        if (!info) return 'latest'
         // A deliberate look past "later": the Settings row opens even a
         // skipped version (pressing later again re-skips it).
         openWith(info)
-        return true
+        return 'update'
       }
     }),
-    [source, openWith]
+    [source, openWith, reportFailure]
   )
 
   const notes = useMemo(
@@ -339,7 +362,7 @@ export const UpdateDialog = forwardRef<UpdateDialogHandle>(function UpdateDialog
                     {cancelArmed ? t('common.confirm') : t('up.cancel')}
                   </Button>
                   <span className="text-xs text-muted">
-                    {cancelArmed ? t('up.cancelNote') : null}
+                    {cancelArmed ? t('up.cancelConfirm') : null}
                   </span>
                 </div>
               </div>
@@ -416,7 +439,7 @@ export const UpdateDialog = forwardRef<UpdateDialogHandle>(function UpdateDialog
               )}
               {state.kind === 'available' || state.kind === 'failed' ? (
                 <Button onPress={install}>
-                  {state.kind === 'failed' ? t('up.retry') : t('up.installNow')}
+                  {state.kind === 'failed' ? t('up.retryInstall') : t('up.installNow')}
                 </Button>
               ) : null}
             </div>

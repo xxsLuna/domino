@@ -28,7 +28,10 @@ interface BridgeCalls {
   releases: number
 }
 
-async function installFakeUpdater(page: Page, scenario: 'success' | 'fail'): Promise<void> {
+async function installFakeUpdater(
+  page: Page,
+  scenario: 'success' | 'fail' | 'failcheck'
+): Promise<void> {
   await page.addInitScript(
     ([mode, notes]) => {
       const w = window as unknown as Record<string, unknown>
@@ -40,14 +43,20 @@ async function installFakeUpdater(page: Page, scenario: 'success' | 'fail'): Pro
         readFileUrl: async () => '',
         onOpenFile: () => undefined,
         update: {
-          check: async () => ({
-            current: '0.7.1',
-            version: '9.9.9',
-            notes,
-            url: 'https://github.com/xxsLuna/domino/releases/tag/v9.9.9',
-            assetName: 'domino-ui-9.9.9-x64-mac.zip',
-            size: 125_829_120
-          }),
+          check: async () => {
+            // A rate-limited GitHub API: the check itself fails (B1) — this
+            // must never be dressed up as "you are up to date".
+            if (mode === 'failcheck') throw new Error('GitHub API 403')
+            return {
+              current: '0.7.1',
+              version: '9.9.9',
+              notes,
+              url: 'https://github.com/xxsLuna/domino/releases/tag/v9.9.9',
+              assetName: 'domino-ui-9.9.9-x64-mac.zip',
+              size: 125_829_120
+            }
+          },
+          version: async () => '0.7.1',
           install: (
             onProgress: (p: { phase: string; received?: number; total?: number }) => void,
             onError: (message: string) => void
@@ -90,7 +99,10 @@ async function installFakeUpdater(page: Page, scenario: 'success' | 'fail'): Pro
 
 const SHOTS = 'docs/evidence/072-update-modal'
 
-async function openWithUpdate(page: Page, scenario: 'success' | 'fail' = 'success'): Promise<void> {
+async function openWithUpdate(
+  page: Page,
+  scenario: 'success' | 'fail' | 'failcheck' = 'success'
+): Promise<void> {
   await seedMockLlm(page)
   await installFakeUpdater(page, scenario)
   page.on('pageerror', (e) => console.log('[pageerror]', e.message))
@@ -170,13 +182,13 @@ test.describe('update dialog', () => {
 
     await expect(dlg.getByText(/다운로드 중… 25%/)).toBeVisible({ timeout: 5_000 })
     await expect(dlg.getByRole('progressbar')).toBeVisible()
-    await expect(dlg.getByRole('button', { name: '취소' })).toBeVisible()
+    await expect(dlg.getByRole('button', { name: '다운로드 취소' })).toBeVisible()
     await dlg.screenshot({ path: `${SHOTS}/downloading.png` })
 
     // Cancel confirms in place: the partial file is thrown away, not kept.
-    await dlg.getByRole('button', { name: '취소' }).click()
+    await dlg.getByRole('button', { name: '다운로드 취소' }).click()
     await expect(
-      dlg.getByText('취소하면 이미 받은 부분을 버리고 처음부터 다시 받습니다')
+      dlg.getByText('취소하면 부분 파일을 버리고 처음부터 다시 받습니다')
     ).toBeVisible()
     await dlg.getByRole('button', { name: '확인' }).click()
 
@@ -267,8 +279,37 @@ test.describe('update dialog', () => {
     await page.getByRole('button', { name: '설정', exact: true }).click()
     const settings = page.getByRole('dialog', { name: '설정', exact: true })
     await expect(settings).toBeVisible()
-    await expect(settings.getByText('현재 v0.7.1')).toBeVisible()
+    // The info section: a version row fed by the app process, and the update row.
+    const info = settings.getByRole('region', { name: '정보' })
+    await expect(info.getByText('v0.7.1')).toBeVisible()
     await settings.getByRole('button', { name: '업데이트 확인' }).click()
     await expect(dlg).toBeVisible() // even the skipped version opens when asked
+  })
+
+  test('failed check: a toast and a console line — never the dialog, never fake "latest"', async ({
+    page
+  }) => {
+    const errors: string[] = []
+    page.on('console', (m) => {
+      if (m.type() === 'error') errors.push(m.text())
+    })
+    await openWithUpdate(page, 'failcheck')
+
+    // The launch check failed: no dialog, one toast saying exactly that.
+    await expect(dialog(page)).toHaveCount(0)
+    await expect(page.getByText('업데이트 확인 실패').first()).toBeVisible({ timeout: 3_000 })
+    expect(errors.some((e) => e.includes('[update] check failed'))).toBe(true)
+
+    // The manual check fails the same honest way: toast + no dialog, and the
+    // row never claims "you are on the newest version" after a failure. The
+    // launch toast is allowed to expire first (4s), so what follows is the
+    // manual check's own toast and nothing else.
+    await page.getByRole('button', { name: '설정', exact: true }).click()
+    const settings = page.getByRole('dialog', { name: '설정', exact: true })
+    await expect(page.getByText('업데이트 확인 실패')).toHaveCount(0)
+    await settings.getByRole('button', { name: '업데이트 확인' }).click()
+    await expect(page.getByText('업데이트 확인 실패')).toBeVisible({ timeout: 3_000 })
+    await expect(dialog(page)).toHaveCount(0)
+    await expect(settings.getByText('최신 버전을 사용 중입니다')).toHaveCount(0)
   })
 })

@@ -17,7 +17,7 @@
 ## 게이트
 
 - `npm ci` → `tsc`(node+web) → `vitest` **1340 passed / 1 skipped** → `eslint` **0 errors**(경고 22는 base와 동일 개수)
-- e2e(해당): `update-dialog.spec.ts` 6/6, `dialog-a11y` `i18n` `home` `a11y-targets` `consent` 재실행 전부 통과. 전체 e2e는 CI.
+- e2e(해당): `update-dialog.spec.ts` 7/7(검수 반영 후), `dialog-a11y` `i18n` `home` `a11y-targets` `consent` 재실행 24/24 통과. 전체 e2e는 CI.
 - 스크린샷(모달 4상태): `available.png` `downloading.png` `installing.png` `failed.png` (본 디렉터리)
 
 ## 시즈쿠 음성 테스트 (2b·5·7) — `updater.test.ts` verbose 실제 출력
@@ -58,6 +58,12 @@
 
 - linux/AppImage, linux/deb: `setBeforeExit`(렌더러+스토어 전체 flush)가 `app.exit`보다 먼저 실행됨을 순서 배열로 단정 (`['spawn:pkexec','flush']`, `['flush','after']` + exitCalls).
 - win/mac: `app.quit()` 경유 — `mainFlow.test.ts > self-update wiring > before-quit holds the exit, asks the renderer to flush, then quits`이 고정(`setBeforeExit`도 동일 flush 등록).
+
+## 검수 1차 반영
+
+- **B1 확인 실패 가시화**: `check()` 결과를 3분류(`update|latest|failed`)로 분리 — 실패(rejection)는 HeroUI Toast "업데이트 확인 실패" + `console.error('[update] check failed', …)`로 알리고 **다이얼로그는 성공 시에만** 열린다(재시도 버튼 없음 — 그 버튼은 설치 실패 전용). 실패를 "최신 버전을 사용 중"으로 위장하지 않음. 모바일 소스도 `!res.ok`를 throw로 구분. e2e `failed check` 케이스가 토스트·콘솔·노트 비위장 고정(7/7).
+- **문구·키**: `up.cancelNote`→`up.cancelConfirm`("취소하면 부분 파일을 버리고 처음부터 다시 받습니다"), `up.retry`→`up.retryInstall`, 취소 버튼 라벨 **"다운로드 취소"**(5개 로케일).
+- **설정 > 정보 섹션**: '정보' 제목 아래 **버전 행**(`app.getVersion()` — `update:version` IPC로 앱 프로세스가 보고하는 값, 브라우저는 빌드 상수 폴백)과 **업데이트 행**(확인 버튼 + 최신 노트)으로 분리. `mainFlow.test.ts`에 `update:version` 핸들러 등록 고정.
 
 ## 기타 결정 반영
 

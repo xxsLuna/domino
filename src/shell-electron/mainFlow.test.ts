@@ -166,6 +166,7 @@ describe('self-update wiring', () => {
   it('registers the update check, install, cancel and open-releases channels', async () => {
     const fake = await bootMain([])
     expect(fake.ipcMain.handlers.has('update:check')).toBe(true)
+    expect(fake.ipcMain.handlers.has('update:version')).toBe(true) // Settings' version row
     expect([...fake.ipcMain.ons]).toEqual(
       expect.arrayContaining(['update:install', 'update:cancel', 'update:open-releases'])
     )

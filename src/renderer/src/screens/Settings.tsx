@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import type { UpdateCheckOutcome } from './UpdateDialog'
 import {
   Button,
   Description,
@@ -80,7 +81,7 @@ interface SettingsProps {
    * the updater check and opens the update dialog when something is new
    * (even a version "later" skipped); resolving false means nothing new.
    */
-  updateCheck?: () => Promise<boolean>
+  updateCheck?: () => Promise<UpdateCheckOutcome>
   onClose: () => void
 }
 
@@ -228,10 +229,19 @@ export function Settings({
   const [tokenWarn, setTokenWarn] = useState<number>(DEFAULT_TOKEN_WARN)
   const [audit, setAudit] = useState<StorageAudit | null>(null)
   const [busy, setBusy] = useState(false)
-  // Info/update row: the check lives in the update dialog; this row only runs
-  // it and leaves one quiet line when the app is already on the newest build.
+  // Update row: the check lives in the update dialog; this row only runs it
+  // and leaves one quiet line when the app is already on the newest build (a
+  // failed check is the dialog's toast, never this line — B1).
   const [updateChecking, setUpdateChecking] = useState(false)
   const [updateNote, setUpdateNote] = useState<string | null>(null)
+  // The version row shows the app process's own version; off desktop (no
+  // bridge) or before the answer lands, the build-time constant stands in.
+  const [appVersion, setAppVersion] = useState<string | null>(null)
+  useEffect(() => {
+    void window.dominoBridge?.update?.version?.()
+      .then(setAppVersion)
+      .catch(() => undefined)
+  }, [])
   // Desktop secret-persistence warning: the keychain can't encrypt (a save
   // then lives for this session only), or an older build left a key on disk
   // unencrypted. Null off desktop, where neither case exists.
@@ -763,14 +773,26 @@ export function Settings({
               </section>
             ) : null}
 
-            {/* ------------------------ info / update ------------------------ */}
+            {/* ------------------------- info section -------------------------- */}
             {updateCheck ? (
               <section aria-label={t('up.infoTitle')} className="storage-section">
                 <h4 className="storage-heading">{t('up.infoTitle')}</h4>
+                {/* Version row: what the app process itself reports. */}
                 <div className="storage-row">
                   <div className="storage-row-main">
                     <div className="storage-row-title">
-                      <strong>{t('up.currentVersion', { v: __APP_VERSION__ })}</strong>
+                      <strong>{t('up.versionRow')}</strong>
+                    </div>
+                  </div>
+                  <span className="text-xs font-mono">v{appVersion ?? __APP_VERSION__}</span>
+                </div>
+                {/* Update row: the dialog opens only on a successful check;
+                    "latest" is one quiet line, failure is the dialog's own
+                    toast — never this line, never a fake up-to-date claim. */}
+                <div className="storage-row">
+                  <div className="storage-row-main">
+                    <div className="storage-row-title">
+                      <strong>{t('up.updateRow')}</strong>
                     </div>
                     {updateNote ? (
                       <span className="text-xs text-muted" role="status">
@@ -786,10 +808,9 @@ export function Settings({
                       setUpdateChecking(true)
                       setUpdateNote(null)
                       void updateCheck()
-                        .then((found) => {
-                          if (!found) setUpdateNote(t('up.latest'))
+                        .then((outcome) => {
+                          if (outcome === 'latest') setUpdateNote(t('up.latest'))
                         })
-                        .catch(() => undefined)
                         .finally(() => setUpdateChecking(false))
                     }}
                   >

@@ -23,7 +23,8 @@ import { useSystemTheme } from './useSystemTheme'
 import { t, useI18n } from './i18n'
 import { Maker } from './screens/Maker'
 import { Settings } from './screens/Settings'
-import { UpdateDialog, type UpdateDialogHandle } from './screens/UpdateDialog'
+import { Toast } from '@heroui/react'
+import { UpdateDialog, type UpdateCheckOutcome, type UpdateDialogHandle } from './screens/UpdateDialog'
 import { Welcome } from './screens/Welcome'
 import { Runtime } from './screens/Runtime'
 
@@ -57,8 +58,8 @@ export function App(): React.JSX.Element {
   // The update dialog lives here so Settings' "check for updates" row can
   // reopen it; the banner it replaces is gone — the modal never steals layout.
   const updateRef = useRef<UpdateDialogHandle>(null)
-  const runUpdateCheck = useCallback(async (): Promise<boolean> => {
-    return (await updateRef.current?.check()) ?? false
+  const runUpdateCheck = useCallback(async (): Promise<UpdateCheckOutcome> => {
+    return (await updateRef.current?.check()) ?? 'latest'
   }, [])
   // The row only means something where an updater exists (desktop bridge,
   // or the phone shell asking the release API).
@@ -248,9 +249,13 @@ export function App(): React.JSX.Element {
           remote URL, domino:// link, inline payload, recents, deep link. */}
       <OpenConsentGate />
 
-      {/* The self-update dialog: checks once at launch, reopened from
-          Settings › info/update; never blocks startup. */}
+      {/* The self-update dialog: checks once at launch, reopened from the
+          Settings info section; never blocks startup. */}
       <UpdateDialog ref={updateRef} />
+
+      {/* The app-wide toast region (HeroUI): where a failed update check —
+          and future transient notices — surface without stealing layout. */}
+      <Toast.Provider placement="bottom" />
     </div>
   )
 }
