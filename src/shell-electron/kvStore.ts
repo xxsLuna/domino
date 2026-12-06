@@ -67,7 +67,10 @@ import { join } from 'node:path'
  *    their contents known: a `remove()` of a value this session could not
  *    read defers (the bytes stay; the first later read that opens them
  *    applies the removal), and a key this store has seen encrypted is never
- *    rewritten as plaintext while the cipher is away.
+ *    rewritten as plaintext while the cipher is away. Symmetrically, a secret
+ *    is newly written as plaintext only where its OWN stored entry already
+ *    was one (a legacy `plain:…`): a brand-new secret never first touches
+ *    disk unencrypted.
  * 4. Every ciphertext the store is about to persist — a plain write, a
  *    key-rotation rewrite, or the Linux/KDE rescue (`legacyDecrypt`) — is
  *    verified by DECRYPTING IT BACK (`encryptVerified`) before anything is
@@ -936,10 +939,12 @@ export class KvStore {
           this.noteLocked()
           this.report(key, err, 'encrypt')
         }
-      } else if (this.plaintextAccepted()) {
-        // This machine has already accepted unencrypted storage (a legacy
-        // `plain:` entry): replacing the stored copy is an informed choice,
-        // not a cipher failure pretending to be one.
+      } else if (this.secrets.get(key)?.startsWith('plain:')) {
+        // THIS key is already stored unencrypted (a legacy `plain:` entry):
+        // replacing it in plaintext is continuing an informed choice, not a
+        // cipher failure pretending to be one. Any OTHER key — especially a
+        // brand-new secret — must not inherit that: without a cipher it stays
+        // a pending save, never written to disk in plaintext.
         this.secrets.set(key, `plain:${value}`)
         this.secretsDirty = true
         this.pendingSaves.delete(key)
@@ -965,14 +970,6 @@ export class KvStore {
       this.enforceBudget()
     }
     this.schedule()
-  }
-
-  /** True once this store has seen an accepted-plaintext entry: the user's machine stores unencrypted on purpose. */
-  private plaintextAccepted(): boolean {
-    for (const stored of this.secrets.values()) {
-      if (stored.startsWith('plain:')) return true
-    }
-    return false
   }
 
   async remove(key: string): Promise<void> {

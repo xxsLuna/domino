@@ -388,6 +388,29 @@ describe('KvStore', () => {
       expect(await kv.get('domino:llm-config')).toBeNull()
     })
 
+    it('a legacy plain: entry does not extend plaintext to a new key', async () => {
+      // Scope of the plaintext exemption: the key whose own stored entry is
+      // already `plain:…` — not every key on a machine that once had one.
+      // (Reproduces the review probe: BRAND-NEW-KEY must never hit disk while
+      // the cipher is away, even next to a legacy plaintext entry.)
+      const secure = join(dir, 'secure-store.json')
+      await writeFile(secure, JSON.stringify({ 'domino:token:legacy': 'plain:old-token' }))
+      const kv = new KvStore({ dir, cipher: noCipher, debounceMs: 5 })
+      await kv.set('domino:llm-config', 'BRAND-NEW-KEY')
+      await kv.flush()
+      let stored = JSON.parse(await readFile(secure, 'utf-8')) as Record<string, string>
+      expect(stored['domino:llm-config']).toBeUndefined() // session-only: never on disk
+      expect(stored['domino:token:legacy']).toBe('plain:old-token') // the old entry rides on
+      expect(await kv.get('domino:llm-config')).toBe('BRAND-NEW-KEY') // memory serves it
+      // The legacy key itself may be re-saved as plaintext: this machine has
+      // already stored THAT key unencrypted, and refusing would eat the edit.
+      await kv.set('domino:token:legacy', 're-entered')
+      await kv.flush()
+      stored = JSON.parse(await readFile(secure, 'utf-8')) as Record<string, string>
+      expect(stored['domino:token:legacy']).toBe('plain:re-entered')
+      expect(stored['domino:llm-config']).toBeUndefined() // still nothing written for the new key
+    })
+
     it('a save while the keyring is locked keeps the stored copy and lands when it returns', async () => {
       const state = { locked: false }
       // A keyring that locks mid-session: availability still answers true, but
