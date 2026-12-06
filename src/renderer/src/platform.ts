@@ -61,11 +61,15 @@ export interface UpdateInfo {
 }
 
 export type UpdateProgress =
-  { phase: 'download'; received: number; total: number } | { phase: 'install' }
+  | { phase: 'download'; received: number; total: number }
+  | { phase: 'install' }
+  /** The download was cancelled: the partial file is gone, a retry starts over. */
+  | { phase: 'cancelled' }
 
 interface UpdateBridge {
   check(): Promise<UpdateInfo | null>
   install(onProgress: (p: UpdateProgress) => void, onError: (message: string) => void): void
+  cancel(): void
   openReleases(): void
 }
 

@@ -18,7 +18,7 @@ import { assertBackendTarget, remoteTargetError, type TargetChecker } from '@cor
 import { fetchGuarded } from '@core/net/targets'
 import { DESKTOP_CSP } from '@core/security/csp'
 import { dominoProtocolResponse } from './dominoProtocol'
-import { checkForUpdate, installUpdate, RELEASES_URL, setBeforeExit } from './updater'
+import { cancelUpdate, checkForUpdate, installUpdate, RELEASES_URL, setBeforeExit } from './updater'
 import { KvStore, TransientCipherError, type Cipher } from './kvStore'
 import { dominoFileFromArgv } from './openFileArg'
 import { isExistingFile } from './existingFile'
@@ -563,6 +563,11 @@ if (!gotLock) {
         send('update:error', err.message)
       )
     })
+    // Aborting the download is the modal's cancel button; once the installer
+    // owns the process it answers false and nothing is cancelled.
+    ipcMain.on('update:cancel', (event) => {
+      if (trustedSender(event.sender)) cancelUpdate()
+    })
     ipcMain.on('update:open-releases', (event) => {
       if (trustedSender(event.sender)) void shell.openExternal(RELEASES_URL)
     })
@@ -638,8 +643,12 @@ if (!gotLock) {
     // locked keyring deferred in an earlier run (kv/pending-removals.json),
     // so a key the user deleted stays deleted before the renderer ever asks.
     void kv.getMany([]).catch(() => undefined)
-    // An update that exits the process directly (app.exit) flushes first.
-    setBeforeExit(() => kv.flush())
+    // An update that exits the process directly (app.exit) skips before-quit,
+    // so the same full flush every quit path gets — renderers first, then the
+    // store — has to run on that path too. The updater awaits this before
+    // app.exit on macOS/Linux; Windows and the macOS swap go through app.quit,
+    // whose before-quit handler below flushes the same way.
+    setBeforeExit(() => flushEverything(BrowserWindow.getAllWindows()))
 
     ipcMain.handle('secure:get', (e, key: unknown) => {
       requireTrusted(e.sender)

@@ -64,16 +64,26 @@ class FakeBrowserWindow extends EventEmitter {
 
 class FakeIpcMain {
   readonly handlers = new Map<string, unknown>()
+  /** Fire-and-forget channels main listens on (update:install and friends). */
+  readonly ons = new Set<string>()
   handle(channel: string, fn: unknown): void {
     this.handlers.set(channel, fn)
   }
-  on(): void {}
+  on(channel: string): void {
+    this.ons.add(channel)
+  }
   removeListener(): void {}
 }
 
 class FakeApp extends EventEmitter {
   quitCalls = 0
+  /** `app.exit(code)` calls in order — the updater's forced-exit path. */
+  readonly exitCalls: number[] = []
+  /** `app.relaunch(opts)` calls — the updater's restart path. */
+  readonly relaunchCalls: unknown[] = []
   userDataDir = process.cwd()
+  /** What `getPath('exe')` answers; the macOS updater derives the bundle from it. */
+  exePath = '/opt/domino/domino-ui'
   isPackaged = false
   setName(): void {}
   getName(): string {
@@ -94,9 +104,15 @@ class FakeApp extends EventEmitter {
   quit(): void {
     this.quitCalls++
   }
+  exit(code = 0): void {
+    this.exitCalls.push(code)
+  }
+  relaunch(opts?: unknown): void {
+    this.relaunchCalls.push(opts)
+  }
   setAboutPanelOptions(): void {}
-  getPath(_name: string): string {
-    return this.userDataDir
+  getPath(name: string): string {
+    return name === 'exe' ? this.exePath : this.userDataDir
   }
 }
 
@@ -116,8 +132,13 @@ export const protocol = {
     return true
   }
 }
+const defaultNetFetch = async (): Promise<Response> => new Response('')
+/** Tests swap `net.fetch` to script API and asset responses; reset restores it. */
 export const net = {
-  fetch: async (): Promise<Response> => new Response('')
+  fetch: defaultNetFetch as (
+    url: string,
+    init?: Record<string, unknown>
+  ) => Promise<Response>
 }
 /** Headers-received handlers an installed CSP hook would register; see main.ts. */
 export type HeadersReceivedHandler = (
@@ -165,8 +186,13 @@ export function resetFakeElectron(userDataDir: string): void {
   FakeBrowserWindow.all = []
   app.removeAllListeners()
   app.quitCalls = 0
+  app.exitCalls.length = 0
+  app.relaunchCalls.length = 0
   app.userDataDir = userDataDir
+  app.exePath = '/opt/domino/domino-ui'
   app.isPackaged = false
   webRequestHandlers.length = 0
   ipcMain.handlers.clear()
+  ipcMain.ons.clear()
+  net.fetch = defaultNetFetch
 }

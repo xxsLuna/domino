@@ -47,6 +47,11 @@ export interface DominoBridge {
     check(): Promise<UpdateInfo | null>
     /** Download, install and relaunch; progress and errors arrive via the callbacks. */
     install(onProgress: (p: UpdateProgress) => void, onError: (message: string) => void): void
+    /**
+     * Abort the download in flight (the partial file is deleted and a retry
+     * starts from zero). Ignored once the installer owns the process.
+     */
+    cancel(): void
     openReleases(): void
   }
 }
@@ -104,7 +109,15 @@ const bridge: DominoBridge = {
   update: {
     check: () => ipcRenderer.invoke('update:check'),
     install: (onProgress, onError) => {
-      const progress = (_e: IpcRendererEvent, p: UpdateProgress): void => onProgress(p)
+      const progress = (_e: IpcRendererEvent, p: UpdateProgress): void => {
+        // A cancelled download ends the exchange: the modal returns to
+        // "available" and a retry re-installs with fresh listeners.
+        if (p.phase === 'cancelled') {
+          ipcRenderer.removeListener('update:progress', progress)
+          ipcRenderer.removeListener('update:error', error)
+        }
+        onProgress(p)
+      }
       const error = (_e: IpcRendererEvent, message: string): void => {
         ipcRenderer.removeListener('update:progress', progress)
         ipcRenderer.removeListener('update:error', error)
@@ -114,6 +127,7 @@ const bridge: DominoBridge = {
       ipcRenderer.on('update:error', error)
       ipcRenderer.send('update:install')
     },
+    cancel: () => ipcRenderer.send('update:cancel'),
     openReleases: () => ipcRenderer.send('update:open-releases')
   },
   netFetch: (url, req, onEvent) => {
