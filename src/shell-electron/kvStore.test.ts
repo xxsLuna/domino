@@ -499,19 +499,31 @@ describe('KvStore', () => {
     /** The rotating stub's ciphertext: same shape as `enc`, plus its key generation. */
     const gen = (generation: number, v: string): string =>
       Buffer.from(`enc${generation}:${v}`).toString('base64')
-    /** A cipher that writes each value on a new key and asks once for a rewrite. */
-    const rotatingCipher = (): { cipher: Cipher; asks: () => number } => {
-      let decrypts = 0
+    /**
+     * A cipher on a machine whose OS key rotates: every encrypt stamps the
+     * next generation, and once `rotate()` happened, a read of bytes stamped
+     * at or before the rotation asks for a rewrite — exactly once per string,
+     * so a read that only proves a fresh copy opens (the store's round-trip
+     * verification) is never itself a rewrite request.
+     */
+    const rotatingCipher = (): { cipher: Cipher; rotate: () => void } => {
       let generation = 0
+      let rotatedAfter = 0
+      const asked = new Set<string>()
       return {
-        asks: () => decrypts,
+        rotate: () => {
+          rotatedAfter = generation
+        },
         cipher: {
           available: async () => true,
           encrypt: async (v) => gen(++generation, v),
           decrypt: async (s) => {
             const text = Buffer.from(s, 'base64').toString()
-            if (!text.startsWith('enc')) throw new Error('bad ciphertext')
-            return { plain: text.slice(text.indexOf(':') + 1), reEncrypt: ++decrypts === 1 }
+            const stamped = /^enc(\d*):/.exec(text)
+            if (!stamped) throw new Error('bad ciphertext')
+            const reEncrypt = rotatedAfter >= Number(stamped[1] || 0) && !asked.has(s)
+            if (reEncrypt) asked.add(s)
+            return { plain: text.slice(text.indexOf(':') + 1), reEncrypt }
           }
         }
       }
@@ -534,35 +546,66 @@ describe('KvStore', () => {
     })
 
     it('re-encrypts a secret whose key the OS says has rotated', async () => {
-      const { cipher: rotating, asks } = rotatingCipher()
+      const { cipher: rotating, rotate } = rotatingCipher()
       const seed = new KvStore({ dir, cipher: rotating, debounceMs: 5 })
       await seed.set('domino:llm-config', '{"apiKey":"k"}')
       await seed.flush()
       const secure = join(dir, 'secure-store.json')
       const before = JSON.parse(await readFile(secure, 'utf-8')) as Record<string, string>
       expect(before['domino:llm-config']).toBe(gen(1, '{"apiKey":"k"}'))
-      // A restart, and the first read is told the key moved under these bytes.
+      // The key rotates; the next read of the old bytes is told to rewrite them.
+      rotate()
       const reopened = new KvStore({ dir, cipher: rotating, debounceMs: 5 })
       expect(await reopened.get('domino:llm-config')).toBe('{"apiKey":"k"}')
       await reopened.flush()
       const after = JSON.parse(await readFile(secure, 'utf-8')) as Record<string, string>
       expect(after['domino:llm-config']).toBe(gen(2, '{"apiKey":"k"}')) // rewritten on the new key
       expect(after['domino:llm-config']).not.toBe(before['domino:llm-config'])
-      expect(asks()).toBe(2) // once on the old bytes, once as the round-trip proof of the new ones
+      // The rewrite proved itself (round-trip), so the OS is done asking.
+      expect(
+        await new KvStore({ dir, cipher: rotating, debounceMs: 5 }).get('domino:llm-config')
+      ).toBe('{"apiKey":"k"}')
     })
 
     it('re-encrypts a bulk value whose key the OS says has rotated', async () => {
-      const { cipher: rotating } = rotatingCipher()
+      const { cipher: rotating, rotate } = rotatingCipher()
+      rotate() // the key already rotated before this store first read the file
       const key = 'domino:view:A|::auth:false'
       const file = join(dir, 'kv', bulkFileName(key))
       await mkdir(join(dir, 'kv'), { recursive: true })
-      await writeFile(file, JSON.stringify({ k: key, e: enc('one') })) // written before the rotation
+      await writeFile(file, JSON.stringify({ k: key, e: enc('one') })) // stamped before the rotation
       const kv = new KvStore({ dir, cipher: rotating, debounceMs: 5 })
       expect(await kv.get(key)).toBe('one')
       await kv.flush()
       const body = JSON.parse(await readFile(file, 'utf-8')) as { k: string; e: string }
       expect(body.e).toBe(gen(1, 'one')) // re-encrypted through its own file
       expect(kv.dirty).toBe(false)
+    })
+
+    it('a save whose fresh ciphertext cannot be read back keeps the stored value', async () => {
+      // The OS agrees to encrypt but hands back bytes nobody can open — the
+      // save path must treat that as a failed write, not as a new value:
+      // the working ciphertext stays on disk, the save waits as pending.
+      const blind: Cipher = {
+        available: async () => true,
+        encrypt: async (v) => Buffer.from(`fresh:${v}`).toString('base64'),
+        decrypt: async (s) => {
+          const text = Buffer.from(s, 'base64').toString()
+          if (text.startsWith('enc:')) return { plain: text.slice(4), reEncrypt: false }
+          throw new Error('Error while decrypting the ciphertext provided to safeStorage')
+        }
+      }
+      const secure = join(dir, 'secure-store.json')
+      const bytes = JSON.stringify({ 'domino:llm-config': enc('old') })
+      await writeFile(secure, bytes)
+      const errors: string[] = []
+      const kv = new KvStore({ dir, cipher: blind, debounceMs: 5, onError: (k) => errors.push(k) })
+      await kv.set('domino:llm-config', 'new')
+      await kv.flush()
+      expect(await readFile(secure, 'utf-8')).toBe(bytes) // the old ciphertext still stands
+      expect(errors).toContain('domino:llm-config') // the refused save is reported
+      expect(await kv.get('domino:llm-config')).toBe('new') // the session still serves the save
+      expect(kv.dirty).toBe(true) // and it stays owed until a cipher that works returns
     })
 
     it('a locked keyring keeps the stored value and answers again after the unlock', async () => {

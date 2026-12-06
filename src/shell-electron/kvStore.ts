@@ -922,7 +922,7 @@ export class KvStore {
     if (isSecretKey(key)) {
       if (await this.cipherAvailable()) {
         try {
-          this.secrets.set(key, await this.encode(value))
+          this.secrets.set(key, await this.encryptVerified(value))
           this.secretsDirty = true
           this.pendingSaves.delete(key)
           this.undecryptable.delete(key)
