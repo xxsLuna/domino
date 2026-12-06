@@ -634,6 +634,10 @@ if (!gotLock) {
       log: (message) => console.warn(`[kv] ${message}`)
     })
     kvStore = kv
+    // Start the load now rather than at the first read: it settles removals a
+    // locked keyring deferred in an earlier run (kv/pending-removals.json),
+    // so a key the user deleted stays deleted before the renderer ever asks.
+    void kv.getMany([]).catch(() => undefined)
     // An update that exits the process directly (app.exit) flushes first.
     setBeforeExit(() => kv.flush())
 

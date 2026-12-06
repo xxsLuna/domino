@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -899,6 +899,143 @@ describe('KvStore', () => {
         'domino:llm-config': oldBytes
       }) // original untouched
       await expect(readFile(join(dir, 'secure-store.pre-async.json'), 'utf-8')).rejects.toThrow()
+    })
+  })
+
+  describe('pending removals across restarts', () => {
+    const BULK = 'domino:history:A|::auth:true'
+    const SECRET = 'domino:token:A|'
+    // `dir` is re-made per test: every path is resolved lazily.
+    const pendingPath = (): string => join(dir, 'kv', 'pending-removals.json')
+    const bulkFile = (): string => join(dir, 'kv', bulkFileName(BULK))
+    /** The names on the pending file; empty when the file is absent (nothing owed). */
+    const pendingNames = async (): Promise<string[]> => {
+      try {
+        const parsed: unknown = JSON.parse(await readFile(pendingPath(), 'utf-8'))
+        return Array.isArray(parsed) ? [...(parsed as string[])].sort() : []
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []
+        throw err
+      }
+    }
+    /** A keyring that can lock and unlock: while locked, every cipher call rejects "temporarily". */
+    const lockable = (state: { locked: boolean }): Cipher => ({
+      available: async () => true,
+      encrypt: async (v) => {
+        if (state.locked) throw new TransientCipherError('temporarily unavailable')
+        return enc(v)
+      },
+      decrypt: async (s) => {
+        if (state.locked) throw new TransientCipherError('temporarily unavailable')
+        return { plain: dec(s), reEncrypt: false }
+      }
+    })
+
+    it('a remove during a lock keeps the bytes and records only the name', async () => {
+      const state = { locked: false }
+      const seed = new KvStore({ dir, cipher: lockable(state), debounceMs: 5 })
+      await seed.set(BULK, 'SENTINEL-VALUE')
+      await seed.set(SECRET, 'sk-SUPERSECRET-42')
+      await seed.flush()
+      state.locked = true
+      const kv = new KvStore({ dir, cipher: lockable(state), debounceMs: 5 })
+      expect(await kv.get(BULK)).toBeNull() // classified locked first, as any app read does
+      expect(await kv.get(SECRET)).toBeNull()
+      await kv.remove(BULK)
+      await kv.remove(SECRET)
+      await kv.remove(BULK) // removing twice cannot double the name
+      await kv.flush()
+      // The bytes are still there — a cipher failure may not pose as a delete…
+      const body = JSON.parse(await readFile(bulkFile(), 'utf-8')) as { e?: string }
+      expect(typeof body.e).toBe('string')
+      expect(JSON.parse(await readFile(join(dir, 'secure-store.json'), 'utf-8'))).toHaveProperty(
+        SECRET
+      )
+      // …but the removal is written down, and the session serves the keys as gone.
+      expect(await pendingNames()).toEqual([BULK, SECRET])
+      expect(await kv.get(BULK)).toBeNull()
+      expect(await kv.get(SECRET)).toBeNull()
+      // 0600, like every other stored file.
+      expect(((await stat(pendingPath())).mode & 0o077) === 0).toBe(true)
+    })
+
+    it('records nothing but key names: no value, no ciphertext', async () => {
+      const state = { locked: false }
+      const seed = new KvStore({ dir, cipher: lockable(state), debounceMs: 5 })
+      await seed.set(BULK, 'SENTINEL-BULK-VALUE')
+      await seed.flush()
+      state.locked = true
+      const kv = new KvStore({ dir, cipher: lockable(state), debounceMs: 5 })
+      await kv.remove(BULK) // a locked remove: deferral is what gets persisted
+      const raw = await readFile(pendingPath(), 'utf-8')
+      const names: unknown = JSON.parse(raw)
+      expect(names).toEqual([BULK]) // the exact shape: an array of names, nothing else
+      expect((names as unknown[]).every((n) => typeof n === 'string')).toBe(true)
+      expect(raw).not.toContain('SENTINEL-BULK-VALUE')
+      expect(raw).not.toContain(enc('SENTINEL-BULK-VALUE'))
+    })
+
+    it('a restart with the keyring unlocked lands the removal at load and empties the list', async () => {
+      // Disk as a locked session would leave it: bytes on disk, names pending.
+      await mkdir(join(dir, 'kv'), { recursive: true })
+      await writeFile(bulkFile(), JSON.stringify({ k: BULK, e: enc('SENTINEL-VALUE') }))
+      await writeFile(
+        join(dir, 'secure-store.json'),
+        JSON.stringify({ [SECRET]: enc('sk-SUPERSECRET-42') })
+      )
+      await writeFile(pendingPath(), JSON.stringify([BULK, SECRET]))
+      const state = { locked: false }
+      const kv = new KvStore({ dir, cipher: lockable(state), debounceMs: 5 })
+      expect(await kv.get(BULK)).toBeNull() // the load itself deleted it…
+      expect(await kv.get(SECRET)).toBeNull()
+      await expect(readFile(bulkFile(), 'utf-8')).rejects.toThrow() // …the file went at load…
+      await kv.flush()
+      expect(JSON.parse(await readFile(join(dir, 'secure-store.json'), 'utf-8'))).toEqual({})
+      expect(await pendingNames()).toEqual([]) // …and the owed list is empty again
+      expect(await kv.entries()).toEqual([])
+      expect(await kv.keyStatus()).toEqual({
+        encryptionAvailable: true,
+        unencryptedKeys: [],
+        undecryptableKeys: [],
+        temporarilyLocked: false
+      })
+    })
+
+    it('a lock that outlives the restart keeps the list and retries on the next start', async () => {
+      await mkdir(join(dir, 'kv'), { recursive: true })
+      await writeFile(bulkFile(), JSON.stringify({ k: BULK, e: enc('SENTINEL-VALUE') }))
+      await writeFile(pendingPath(), JSON.stringify([BULK]))
+      const state = { locked: true }
+      const first = new KvStore({ dir, cipher: lockable(state), debounceMs: 5 })
+      expect(await first.get(BULK)).toBeNull()
+      expect(await pendingNames()).toEqual([BULK]) // the lock held: the name stays owed…
+      const body = JSON.parse(await readFile(bulkFile(), 'utf-8')) as { e?: string }
+      expect(typeof body.e).toBe('string') // …and so do the bytes
+      expect((await first.keyStatus()).temporarilyLocked).toBe(true)
+      await first.flush()
+      expect(await pendingNames()).toEqual([BULK])
+      // The next start tries again — and this one can delete for real.
+      state.locked = false
+      const second = new KvStore({ dir, cipher: lockable(state), debounceMs: 5 })
+      expect(await second.get(BULK)).toBeNull()
+      await expect(readFile(bulkFile(), 'utf-8')).rejects.toThrow()
+      expect(await pendingNames()).toEqual([])
+    })
+
+    it('a corrupt pending file is ignored and the rest of the store keeps working', async () => {
+      const seed = open()
+      await seed.set(BULK, 'intact')
+      await seed.flush()
+      await writeFile(pendingPath(), '{not json')
+      const logs: string[] = []
+      const kv = open({ log: (m) => logs.push(m) })
+      expect(await kv.get(BULK)).toBe('intact') // the store reads and writes as usual
+      expect(logs.join('\n')).toContain('pending removals') // the dead file is noted…
+      await kv.set(BULK, 'still working')
+      await kv.flush()
+      expect(await open().get(BULK)).toBe('still working')
+      // …and the unusable file is replaced by the (empty) truth: no debris.
+      await expect(readFile(pendingPath(), 'utf-8')).rejects.toThrow()
     })
   })
 
