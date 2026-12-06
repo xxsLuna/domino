@@ -28,15 +28,15 @@ interface BridgeCalls {
   releases: number
 }
 
-async function installFakeUpdater(
-  page: Page,
-  scenario: 'success' | 'fail' | 'failcheck'
-): Promise<void> {
+type Scenario = 'success' | 'fail' | 'failcheck' | 'marker' | 'stall' | 'narrow'
+
+async function installFakeUpdater(page: Page, scenario: Scenario): Promise<void> {
   await page.addInitScript(
     ([mode, notes]) => {
       const w = window as unknown as Record<string, unknown>
       const calls: BridgeCalls = { installs: 0, cancels: 0, releases: 0 }
       w['__upd'] = calls
+      if (mode === 'stall') w['__UPDATE_STALL_MS__'] = 400
       let stop: (() => void) | undefined
       w['dominoBridge'] = {
         readFile: async () => '',
@@ -47,22 +47,42 @@ async function installFakeUpdater(
             // A rate-limited GitHub API: the check itself fails (B1) — this
             // must never be dressed up as "you are up to date".
             if (mode === 'failcheck') throw new Error('GitHub API 403')
+            // A leftover attempt marker owns this launch: no new offer runs
+            // over the report about the old one.
+            if (mode === 'marker') return null
             return {
               current: '0.7.1',
               version: '9.9.9',
               notes,
               url: 'https://github.com/xxsLuna/domino/releases/tag/v9.9.9',
-              assetName: 'domino-ui-9.9.9-x64-mac.zip',
+              assetName:
+                mode === 'narrow'
+                  ? 'domino-ui-9.9.9-arm64-some-remarkably-long-asset-name-x64-mac.zip'
+                  : 'domino-ui-9.9.9-x64-mac.zip',
               size: 125_829_120
             }
           },
           version: async () => '0.7.1',
+          incomplete: async () =>
+            mode === 'marker'
+              ? {
+                  version: '9.9.9',
+                  at: '2026-12-06T10:00:00.000Z',
+                  asset: 'domino-ui-9.9.9-x64-mac.zip'
+                }
+              : null,
           install: (
             onProgress: (p: { phase: string; received?: number; total?: number }) => void,
             onError: (message: string) => void
           ) => {
             calls.installs++
             const first = calls.installs === 1
+            if (mode === 'stall') {
+              // One event, then silence: the stall watch must speak up.
+              onProgress({ phase: 'download', received: 25, total: 100 })
+              stop = () => onProgress({ phase: 'cancelled' })
+              return
+            }
             let pct = 0
             const timer = window.setInterval(() => {
               pct += 25
@@ -101,7 +121,7 @@ const SHOTS = 'docs/evidence/072-update-modal'
 
 async function openWithUpdate(
   page: Page,
-  scenario: 'success' | 'fail' | 'failcheck' = 'success'
+  scenario: Scenario = 'success'
 ): Promise<void> {
   await seedMockLlm(page)
   await installFakeUpdater(page, scenario)
@@ -126,17 +146,15 @@ test.describe('update dialog', () => {
       }))
     ).toEqual({ role: 'dialog', ariaModal: 'true' })
 
-    // The facts block: versions, the exact asset file, size, source host,
-    // and what the install will do.
+    // The facts block: versions, the exact asset file, size, and the source
+    // — the release repository, not the CDN host the asset redirects to.
     await expect(dlg.getByText('현재 v0.7.1 → v9.9.9')).toBeVisible()
     await expect(dlg.getByText('domino-ui-9.9.9-x64-mac.zip')).toBeVisible()
     await expect(dlg.getByText('120.0 MB')).toBeVisible()
     await expect(
-      dlg.getByText('github.com · GitHub 릴리스에서 받습니다')
+      dlg.getByText('github.com/xxsLuna/domino · GitHub 릴리스에서 받습니다')
     ).toBeVisible()
-    await expect(
-      dlg.getByText('설치 프로그램이 실행되며 앱이 한 번 다시 시작됩니다')
-    ).toBeVisible()
+    await expect(dlg.getByText('설치 프로그램을 실행하고 앱을 닫습니다')).toBeVisible()
 
     // Notes: the curated block, capped at four lines, images stripped — the
     // fifth bullet never renders and the beacon image never loads.
@@ -166,12 +184,13 @@ test.describe('update dialog', () => {
       expect(inside).toBe(true)
     }
 
-    // Esc means later — and later means this version stays quiet.
+    // Esc means later — and later means this version stays quiet, with the
+    // deferral time recorded (the settings dot reads it for 24 hours).
     await page.keyboard.press('Escape')
     await expect(dlg).toHaveCount(0)
     expect(
       await page.evaluate(() => window.localStorage.getItem('update.skip.9.9.9'))
-    ).toBe('1')
+    ).toMatch(/^\d{13}$/)
   })
 
   test('downloading: progress, cancel confirm, then back to available', async ({ page }) => {
@@ -201,7 +220,7 @@ test.describe('update dialog', () => {
     const dlg = dialog(page)
     await expect(dlg).toBeVisible()
     await dlg.getByRole('button', { name: '지금 설치' }).click()
-    await expect(dlg.getByText('설치가 이미 시작되어 취소할 수 없습니다')).toBeVisible({
+    await expect(dlg.getByText('설치 프로그램을 실행하고 앱을 닫았습니다')).toBeVisible({
       timeout: 5_000
     })
     await expect(dlg.getByRole('button', { name: '취소' })).toHaveCount(0)
@@ -236,7 +255,7 @@ test.describe('update dialog', () => {
 
     // Retry: a fresh install run (and in the updater, a fresh file from byte zero).
     await dlg.getByRole('button', { name: '다시 시도' }).click()
-    await expect(dlg.getByText('설치가 이미 시작되어 취소할 수 없습니다')).toBeVisible({
+    await expect(dlg.getByText('설치 프로그램을 실행하고 앱을 닫았습니다')).toBeVisible({
       timeout: 5_000
     })
     expect(
@@ -276,6 +295,12 @@ test.describe('update dialog', () => {
     await page.keyboard.press('Escape') // later: skipped
     await expect(dlg).toHaveCount(0)
 
+    // "Later" leaves a reminder: the settings icon carries a dot for 24h.
+    await page.reload()
+    await expect(page.getByRole('button', { name: '설정', exact: true })).toHaveClass(
+      /update-dot/
+    )
+
     await page.getByRole('button', { name: '설정', exact: true }).click()
     const settings = page.getByRole('dialog', { name: '설정', exact: true })
     await expect(settings).toBeVisible()
@@ -311,5 +336,75 @@ test.describe('update dialog', () => {
     await expect(page.getByText('업데이트 확인 실패')).toBeVisible({ timeout: 3_000 })
     await expect(dialog(page)).toHaveCount(0)
     await expect(settings.getByText('최신 버전을 사용 중입니다')).toHaveCount(0)
+  })
+
+  test('incomplete update: the leftover marker reports itself, and only once', async ({ page }) => {
+    await openWithUpdate(page, 'marker')
+    const dlg = page.getByRole('dialog', { name: '업데이트 확인', exact: true })
+    await expect(dlg).toBeVisible()
+    await expect(dlg.locator('[role="alert"]')).toContainText(
+      '업데이트가 완료되지 않았습니다 — GitHub에서 다시 받기'
+    )
+    await expect(dlg.getByText('v9.9.9 · domino-ui-9.9.9-x64-mac.zip')).toBeVisible()
+    // No second modal, no auto-retry: the fix is the manual release page.
+    await expect(dialog(page)).toHaveCount(0)
+    await dlg.getByRole('button', { name: 'GitHub에서 다시 받기' }).click()
+    expect(
+      await page.evaluate(() => (window as unknown as { __upd: BridgeCalls }).__upd.releases)
+    ).toBe(1)
+    await expect(dlg).toHaveCount(0)
+  })
+
+  test('silence during install says "still in progress", not a frozen dialog', async ({
+    page
+  }) => {
+    await openWithUpdate(page, 'stall')
+    const dlg = dialog(page)
+    await expect(dlg).toBeVisible()
+    await dlg.getByRole('button', { name: '지금 설치' }).click()
+    await expect(dlg.getByText(/다운로드 중… 25%/)).toBeVisible({ timeout: 5_000 })
+    // The fake updater emits once and goes quiet; the watch (400ms here)
+    // must reassure instead of leaving the percent hanging in silence.
+    await expect(dlg.getByText('계속 진행 중…')).toBeVisible({ timeout: 3_000 })
+    // The run itself stays intact: progress + cancel remain, nothing jumped.
+    await expect(dlg.getByRole('progressbar')).toBeVisible()
+    await expect(dlg.getByRole('button', { name: '다운로드 취소' })).toBeVisible()
+  })
+})
+
+test.describe('update dialog on a 360px phone', () => {
+  test.use({ viewport: { width: 360, height: 640 } })
+
+  test('a long asset name never scrolls sideways and the footer never jumps out', async ({
+    page
+  }) => {
+    await openWithUpdate(page, 'narrow')
+    const dlg = dialog(page)
+    await expect(dlg).toBeVisible()
+    await expect(
+      dlg.getByText('domino-ui-9.9.9-arm64-some-remarkably-long-asset-name-x64-mac.zip')
+    ).toBeVisible()
+    // No horizontal escape anywhere: the page and the dialog both fit.
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      await page.evaluate(() => window.innerWidth)
+    )
+    expect(
+      await dlg.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)
+    ).toBe(true)
+
+    // Expanding the notes grows the scroll region, not the page: the footer
+    // keeps its place inside the viewport the whole time.
+    const footerTop = async (): Promise<number> =>
+      (await dlg.getByText('나중에').boundingBox())?.y ?? -1
+    const before = await footerTop()
+    await dlg.getByRole('button', { name: '전체 보기' }).click()
+    const after = await footerTop()
+    expect(after).toBeGreaterThanOrEqual(before)
+    expect(
+      await dlg.evaluate((el) => {
+        const f = el.querySelector('.modal__footer')?.getBoundingClientRect()
+        return f ? f.bottom <= window.innerHeight + 1 : false
+      })
+    ).toBe(true)
   })
 })

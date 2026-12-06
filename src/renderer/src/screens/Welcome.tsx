@@ -5,6 +5,7 @@ import { OpenCancelledError } from '@core/session/openConsent'
 import { Alert } from '@core/ui/components'
 import { Icon } from '@core/ui/icons'
 import { DEMO_DOMINO_TEXT } from '../demoDomino'
+import { hasRecentSkip } from '../updateSkip'
 import { DominoLoadError, loadAndParse, type LoadedDomino } from '../loadDomino'
 import type { BannerError } from '../llmError'
 import { getStorage } from '../platform'
@@ -112,6 +113,9 @@ export function Welcome({
             isIconOnly
             variant="secondary"
             aria-label={t('common.settings')}
+            // A deferred update leaves a reminder dot here for 24 hours:
+            // "later" must stay reachable, not vanish until the next launch.
+            className={hasRecentSkip() ? 'update-dot' : undefined}
             onPress={onOpenSettings}
           >
             <Icon name="settings" size={18} />

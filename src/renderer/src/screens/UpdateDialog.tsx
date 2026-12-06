@@ -1,8 +1,16 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useState } from 'react'
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 import { Button, ProgressBar, Spinner, Modal, toast } from '@heroui/react'
 import { Icon } from '@core/ui/icons'
 import { isNewer, RELEASES_REPO, RELEASES_URL } from '@core/version'
-import type { UpdateInfo, UpdateProgress } from '../platform'
+import type { UpdateAttempt, UpdateInfo, UpdateProgress } from '../platform'
 import { t } from '../i18n'
 import { ModalDialog } from '../dialogModal'
 import { parseReleaseNotes, type NoteLine, type ReleaseNotes } from '../releaseNotes'
@@ -17,6 +25,8 @@ interface UpdateSource {
   install(onProgress: (p: UpdateProgress) => void, onError: (message: string) => void): void
   /** Abort the download in flight; absent where nothing is downloaded here. */
   cancel?(): void
+  /** A leftover install-attempt marker, answered once; desktop bridge only. */
+  incomplete?(): Promise<UpdateAttempt | null>
   openReleases(): void
 }
 
@@ -76,18 +86,27 @@ type State =
   | { kind: 'installing'; info: UpdateInfo }
   | { kind: 'handedOff'; info: UpdateInfo }
   | { kind: 'failed'; info: UpdateInfo; message: string }
+  /** A leftover install-attempt marker: the last update never completed. */
+  | { kind: 'incomplete'; attempt: UpdateAttempt }
 
 const mb = (bytes: number): string =>
   bytes >= 1_048_576 ? `${(bytes / 1_048_576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`
 
-/** The host the asset is downloaded from — host only, never a full URL. */
-function sourceHost(url: string): string {
+/**
+ * Where the update comes from: the release repository (host + org/repo),
+ * not the CDN host an asset happens to redirect through — "where" the user
+ * is downloading from, in one honest line.
+ */
+const releaseSource = (): string => {
   try {
-    return new URL(url).hostname
+    return `${new URL(RELEASES_URL).hostname}/${RELEASES_REPO}`
   } catch {
-    return new URL(RELEASES_URL).hostname
+    return RELEASES_REPO
   }
 }
+
+/** No progress for this long (an OS prompt, a quiet disk) earns a nudge. */
+const STALL_MS = (window as { __UPDATE_STALL_MS__?: number }).__UPDATE_STALL_MS__ ?? 60_000
 
 /**
  * The three honest outcomes of one update check: an update was found (the
@@ -207,17 +226,29 @@ export const UpdateDialog = forwardRef<UpdateDialogHandle>(function UpdateDialog
     return 'failed'
   }, [])
 
-  // The launch check runs after render and never blocks the app; a failed
-  // check gets its one toast and is otherwise left alone.
+  // The launch sequence: first the answer about the LAST attempt (a marker
+  // the installer left behind outranks a fresh offer — that is the news the
+  // user needs), then a check for a new one. A failed check gets its one
+  // toast and is otherwise left alone.
   useEffect(() => {
     if (!source) return
     let alive = true
-    source
-      .check()
-      .then((info) => alive && info && !isSkipped(info.version) && openWith(info))
-      .catch((err: unknown) => {
-        if (alive) reportFailure(err)
-      })
+    const leftover = source.incomplete
+      ? source.incomplete().catch(() => null)
+      : Promise.resolve(null)
+    void leftover.then((attempt) => {
+      if (!alive) return
+      if (attempt) {
+        setState({ kind: 'incomplete', attempt })
+        return
+      }
+      source
+        .check()
+        .then((info) => alive && info && !isSkipped(info.version) && openWith(info))
+        .catch((err: unknown) => {
+          if (alive) reportFailure(err)
+        })
+    })
     return () => {
       alive = false
     }
@@ -244,12 +275,84 @@ export const UpdateDialog = forwardRef<UpdateDialogHandle>(function UpdateDialog
     [source, openWith, reportFailure]
   )
 
+  // Stall watch: long silences during download/install (an OS prompt for a
+  // password, a slow volume) must not look like a hang — one quiet line says
+  // the run is still alive. The window never raises itself over that prompt.
+  const lastBeat = useRef(Date.now())
+  const [stalled, setStalled] = useState(false)
+  useEffect(() => {
+    if (state.kind !== 'downloading' && state.kind !== 'installing') {
+      setStalled(false)
+      return
+    }
+    const timer = window.setInterval(() => {
+      if (Date.now() - lastBeat.current > STALL_MS) setStalled(true)
+    }, 1_000)
+    return () => window.clearInterval(timer)
+  }, [state.kind])
+
   const notes = useMemo(
-    () => parseReleaseNotes(state.kind === 'hidden' ? '' : state.info.notes),
+    () =>
+      parseReleaseNotes(
+        state.kind === 'hidden' || state.kind === 'incomplete' ? '' : state.info.notes
+      ),
     [state]
   )
 
   if (!source || state.kind === 'hidden') return null
+
+  // The one honest report of an update that started but never landed.
+  if (state.kind === 'incomplete') {
+    const dismiss = (): void => {
+      skipVersion(state.attempt.version)
+      setState({ kind: 'hidden' })
+    }
+    return (
+      <Modal.Backdrop
+        isOpen
+        onOpenChange={(open) => {
+          if (!open) dismiss()
+        }}
+        variant="blur"
+      >
+        <Modal.Container size="sm" placement="center" scroll="inside">
+          <ModalDialog aria-label={t('up.incompleteTitle')}>
+            <Modal.CloseTrigger aria-label={t('up.later')} />
+            <Modal.Header>
+              <Modal.Heading>{t('up.incompleteTitle')}</Modal.Heading>
+            </Modal.Header>
+            <Modal.Body className="flex flex-col gap-1.5">
+              <div className="flex flex-col gap-0.5" role="alert">
+                <p className="flex items-start gap-1 text-sm text-danger">
+                  <Icon name="alert" size={14} />
+                  <span>{t('up.incompleteNote')}</span>
+                </p>
+                <p className="ps-5 text-xs break-all text-muted">
+                  v{state.attempt.version} · {state.attempt.asset}
+                </p>
+              </div>
+            </Modal.Body>
+            <Modal.Footer className="flex items-center justify-between gap-2">
+              <Button variant="ghost" onPress={dismiss}>
+                {t('up.later')}
+              </Button>
+              {/* The re-download is manual by design: the automatic route just
+                  proved it can fail quietly, so the browser route is honest. */}
+              <Button
+                onPress={() => {
+                  source.openReleases()
+                  setState({ kind: 'hidden' })
+                }}
+              >
+                {t('up.redownload')}
+              </Button>
+            </Modal.Footer>
+          </ModalDialog>
+        </Modal.Container>
+      </Modal.Backdrop>
+    )
+  }
+
   const { info } = state
   const installing = state.kind === 'installing'
   const releasePage = (): void => source.openReleases()
@@ -264,9 +367,12 @@ export const UpdateDialog = forwardRef<UpdateDialogHandle>(function UpdateDialog
       return
     }
     setCancelArmed(false)
+    setStalled(false)
+    lastBeat.current = Date.now()
     setState({ kind: 'downloading', info, pct: 0 })
     source.install(
-      (p) =>
+      (p) => {
+        lastBeat.current = Date.now()
         setState(
           p.phase === 'install'
             ? { kind: 'installing', info }
@@ -277,7 +383,8 @@ export const UpdateDialog = forwardRef<UpdateDialogHandle>(function UpdateDialog
                   info,
                   pct: p.total ? Math.round((p.received / p.total) * 100) : 0
                 }
-        ),
+        )
+      },
       (message) => setState({ kind: 'failed', info, message })
     )
   }
@@ -314,14 +421,14 @@ export const UpdateDialog = forwardRef<UpdateDialogHandle>(function UpdateDialog
           </Modal.Header>
           <Modal.Body className="flex flex-col gap-3">
             {/* The facts block: what this update is and where it comes from. */}
-            <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
+            <dl className="update-facts grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
               <dt className="text-xs text-muted">{t('up.asset')}</dt>
               <dd className="min-w-0 text-xs font-mono break-all">{info.assetName}</dd>
               <dt className="text-xs text-muted">{t('up.size')}</dt>
               <dd className="text-xs">{mb(info.size)}</dd>
               <dt className="text-xs text-muted">{t('up.host')}</dt>
-              <dd className="text-xs">
-                {sourceHost(info.url)} <span className="text-muted">· {t('up.hostNote')}</span>
+              <dd className="text-xs min-w-0">
+                {releaseSource()} <span className="text-muted">· {t('up.hostNote')}</span>
               </dd>
             </dl>
             <p className="flex items-start gap-1.5 text-xs text-muted">
@@ -371,6 +478,14 @@ export const UpdateDialog = forwardRef<UpdateDialogHandle>(function UpdateDialog
             {installing ? (
               <p className="flex items-center gap-2 text-sm" role="status">
                 <Spinner size="sm" color="current" /> {t('up.installing')}
+              </p>
+            ) : null}
+
+            {/* Long silence is usually an OS permission prompt, not a hang:
+                say so, and leave the prompt alone. */}
+            {(state.kind === 'downloading' || installing) && stalled ? (
+              <p className="text-xs text-muted" role="status">
+                {t('up.stalled')}
               </p>
             ) : null}
 

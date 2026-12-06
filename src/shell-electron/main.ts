@@ -18,7 +18,15 @@ import { assertBackendTarget, remoteTargetError, type TargetChecker } from '@cor
 import { fetchGuarded } from '@core/net/targets'
 import { DESKTOP_CSP } from '@core/security/csp'
 import { dominoProtocolResponse } from './dominoProtocol'
-import { cancelUpdate, checkForUpdate, installUpdate, RELEASES_URL, setBeforeExit } from './updater'
+import {
+  cleanStaleDownloads,
+  cancelUpdate,
+  checkForUpdate,
+  incompleteUpdate,
+  installUpdate,
+  RELEASES_URL,
+  setBeforeExit
+} from './updater'
 import { KvStore, TransientCipherError, type Cipher } from './kvStore'
 import { dominoFileFromArgv } from './openFileArg'
 import { isExistingFile } from './existingFile'
@@ -560,6 +568,15 @@ if (!gotLock) {
       requireTrusted(e.sender)
       return app.getVersion()
     })
+    // A leftover install-attempt marker (macOS rollback, SmartScreen): the
+    // modal asks once per attempt what happened to the last update.
+    ipcMain.handle('update:incomplete', (e) => {
+      requireTrusted(e.sender)
+      return incompleteUpdate()
+    })
+    // Whatever a crashed run left mid-download is dead weight now: sweep the
+    // updater's own stale temp names before any new attempt starts.
+    void cleanStaleDownloads()
     ipcMain.on('update:install', (event) => {
       if (!trustedSender(event.sender)) return
       const send = (channel: string, payload: unknown): void => {

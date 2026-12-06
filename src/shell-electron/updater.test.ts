@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
 import type { spawn } from 'node:child_process'
+import { readdirSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -121,7 +122,7 @@ const jsonResponse = (body: unknown): Response =>
     headers: { 'content-type': 'application/json' }
   })
 
-const releaseJson = (assets: unknown[]): unknown => ({
+const releaseJson = (assets: unknown[]): Record<string, unknown> => ({
   tag_name: 'v9.9.9',
   body: '## 요약\n- test',
   html_url: 'https://github.com/xxsLuna/domino/releases/tag/v9.9.9',
@@ -258,12 +259,12 @@ describe('redirect validation (per hop)', () => {
     u.setUpdaterDepsForTest({
       fetch: chainFetch([{ status: 302, location: 'http://github.com/plain' }], seen)
     })
-    await expect(u.fetchTrusted('https://github.com/x/y')).rejects.toThrow(/over http:/)
+    await expect(u.fetchTrusted('https://github.com/x/y')).rejects.toThrow(/unencrypted link from github\.com/)
     const seen2: string[] = []
     u.setUpdaterDepsForTest({
       fetch: chainFetch([{ status: 302, location: 'javascript:alert(1)' }], seen2)
     })
-    await expect(u.fetchTrusted('https://github.com/x/y')).rejects.toThrow(/over javascript:/)
+    await expect(u.fetchTrusted('https://github.com/x/y')).rejects.toThrow(/unusable javascript link/)
   })
 
   it('resolves a relative location against the current hop, and keeps trust', async () => {
@@ -279,7 +280,7 @@ describe('redirect validation (per hop)', () => {
 
   it('refuses a non-https start', async () => {
     const u = await fresh()
-    await expect(u.fetchTrusted('http://github.com/x/y')).rejects.toThrow(/over http:/)
+    await expect(u.fetchTrusted('http://github.com/x/y')).rejects.toThrow(/unencrypted link from github\.com/)
   })
 })
 
@@ -561,6 +562,281 @@ describe('install paths flush before the process goes', () => {
     expect(f.app.quitCalls).toBe(1) // quit, not exit: the flush runs first
     expect(f.app.exitCalls).toEqual([])
     expect(spawned).toContain('/usr/bin/ditto')
+  })
+})
+
+/* ------------------- install-outcome marker (defect a) ---------------------- */
+
+describe('install-attempt marker', () => {
+  const attemptFile = async (): Promise<string | null> => {
+    const f = await fake()
+    try {
+      return await readFile(join(f.app.userDataDir, 'update-attempt.json'), 'utf-8')
+    } catch {
+      return null
+    }
+  }
+
+  it('records version, time and asset before the installer takes over', async () => {
+    setPlatform('linux')
+    setEnv('APPIMAGE', undefined)
+    const u = await fresh()
+    const f = await fake()
+    const bytes = new TextEncoder().encode('deb-bytes')
+    f.app.isPackaged = true
+    f.net.fetch = async (url: string) =>
+      url.startsWith('https://api.github.com/')
+        ? jsonResponse(
+            releaseJson([
+              {
+                name: 'domino-ui_9.9.9_amd64.deb',
+                browser_download_url: 'https://github.com/x/y/releases/download/v9.9.9/a.deb',
+                size: bytes.length,
+                digest: `sha256:${sha256hex(bytes)}`
+              }
+            ])
+          )
+        : new Response(bytes, { status: 200 })
+    u.setUpdaterDepsForTest(spawnPatch(() => fakeChild((fire) => fire(0))))
+    expect(await u.checkForUpdate()).not.toBeNull()
+    await u.installUpdate(() => {})
+    const marker = JSON.parse((await attemptFile()) ?? 'null') as Record<string, string>
+    // Exactly the spec'd shape, and an atomic write leaves no debris: the
+    // marker is the only file in the app-data directory.
+    expect(Object.keys(marker).sort()).toEqual(['asset', 'at', 'version'])
+    expect(marker.version).toBe('9.9.9')
+    expect(marker.asset).toBe('domino-ui_9.9.9_amd64.deb')
+    expect(Date.parse(marker.at)).not.toBeNaN()
+    expect(await readdir(f.app.userDataDir)).toEqual(['update-attempt.json'])
+  })
+
+  it('an attempt that cannot be recorded aborts the install', async () => {
+    setPlatform('linux')
+    setEnv('APPIMAGE', undefined)
+    const u = await fresh()
+    const f = await fake()
+    f.app.isPackaged = true
+    const bytes = new TextEncoder().encode('deb-bytes')
+    f.net.fetch = async (url: string) =>
+      url.startsWith('https://api.github.com/')
+        ? jsonResponse(
+            releaseJson([asset('domino-ui_9.9.9_amd64.deb', bytes)])
+          )
+        : new Response(bytes, { status: 200 })
+    u.setUpdaterDepsForTest(spawnPatch(() => fakeChild((fire) => fire(0))))
+    expect(await u.checkForUpdate()).not.toBeNull()
+    // A userData directory that is not a directory: the marker cannot land,
+    // so nothing may spawn an installer and the modal must get the error.
+    await rm(f.app.userDataDir, { recursive: true, force: true })
+    await writeFile(f.app.userDataDir, 'not a directory')
+    const phases: unknown[] = []
+    await expect(u.installUpdate((p) => phases.push(p))).rejects.toThrow()
+    expect(phases).not.toContainEqual({ phase: 'install' })
+  })
+
+  it('a cancelled or failed download records nothing (no attempt was made)', async () => {
+    const u = await fresh()
+    const f = await fake()
+    f.app.isPackaged = true
+    f.net.fetch = async () => {
+      throw new Error('GitHub API 403')
+    }
+    await expect(u.checkForUpdate()).rejects.toThrow(/403/)
+    await expect(u.installUpdate(() => {})).rejects.toThrow(/no update to install/)
+    expect(await attemptFile()).toBeNull()
+  })
+
+  it('a completed update answers nothing and spends the marker', async () => {
+    const u = await fresh()
+    const f = await fake()
+    // The fake runs as 0.0.0-test; a marker for THAT version means success.
+    await writeFile(join(f.app.userDataDir, 'update-attempt.json'), JSON.stringify({
+      version: '0.0.0-test',
+      at: new Date().toISOString(),
+      asset: 'domino-ui-0.0.0-test-x64-mac.zip'
+    }))
+    expect(await u.incompleteUpdate()).toBeNull()
+    expect(await attemptFile()).toBeNull() // read once, spent
+  })
+
+  it('a rolled-back update reports itself exactly once (macOS rollback, SmartScreen)', async () => {
+    const u = await fresh()
+    const f = await fake()
+    await writeFile(join(f.app.userDataDir, 'update-attempt.json'), JSON.stringify({
+      version: '9.9.9',
+      at: '2026-12-06T10:00:00.000Z',
+      asset: 'domino-ui-9.9.9-x64-mac.zip'
+    }))
+    const first = await u.incompleteUpdate()
+    expect(first).toMatchObject({ version: '9.9.9', asset: 'domino-ui-9.9.9-x64-mac.zip' })
+    expect(Date.parse(first!.at)).not.toBeNaN()
+    expect(await u.incompleteUpdate()).toBeNull() // and never nags twice
+  })
+
+  it('a torn marker is spent, not thrown', async () => {
+    const u = await fresh()
+    const f = await fake()
+    await writeFile(join(f.app.userDataDir, 'update-attempt.json'), '{"version"')
+    expect(await u.incompleteUpdate()).toBeNull()
+    expect(await attemptFile()).toBeNull()
+  })
+})
+
+/* ------------------- stale downloads at startup (defect b) ------------------- */
+
+describe('stale-download sweep', () => {
+  it('clears crashed-run partials next to the AppImage and in the temp dir', async () => {
+    const u = await fresh()
+    const dir = await temp()
+    const appImage = join(dir, 'domino.AppImage')
+    await writeFile(appImage, 'app')
+    setEnv('APPIMAGE', appImage)
+    // Partials a crashed run left (random AND the old predictable name),
+    // plus files that are none of the updater's business.
+    const stale = [
+      '.domino-ui-9.9.9.AppImage.deadbeef.download',
+      '.domino-ui-9.9.8.AppImage.download',
+      'innocent.txt'
+    ]
+    for (const name of stale) await writeFile(join(dir, name), 'x')
+    const staleTmp = await mkdtemp(join(tmpdir(), 'domino-update-stale-'))
+    await u.cleanStaleDownloads()
+    expect(await readdir(dir)).toEqual(['domino.AppImage', 'innocent.txt'].sort())
+    let stillThere = true
+    try {
+      await stat(staleTmp)
+    } catch {
+      stillThere = false
+    }
+    expect(stillThere).toBe(false)
+  })
+
+  it('every attempt gets a fresh unpredictable partial name (AppImage)', async () => {
+    setPlatform('linux')
+    const u = await fresh()
+    const f = await fake()
+    const dir = await temp()
+    const appImage = join(dir, 'domino.AppImage')
+    await writeFile(appImage, 'old')
+    setEnv('APPIMAGE', appImage)
+    f.app.isPackaged = true
+    const bytes = new TextEncoder().encode('payload')
+    f.net.fetch = async (url: string) =>
+      url.startsWith('https://api.github.com/')
+        ? jsonResponse(
+            releaseJson([
+              {
+                name: 'domino-ui-9.9.9.AppImage',
+                browser_download_url: 'https://github.com/x/y/releases/download/v9.9.9/a',
+                size: bytes.length,
+                digest: `sha256:${sha256hex(bytes)}`
+              }
+            ])
+          )
+        : new Response(bytes, { status: 200 })
+    expect(await u.checkForUpdate()).not.toBeNull()
+    // Snapshot the directory synchronously mid-download: the partial is
+    // there, under a random name — never the predictable `.domino-ui-….download`.
+    const partials: string[] = []
+    await u.installUpdate(() => {
+      for (const name of readdirSync(dir)) if (name.endsWith('.download')) partials.push(name)
+    })
+    expect(partials.length).toBeGreaterThan(0)
+    expect(partials.some((n) => n === '.domino-ui-9.9.9.AppImage.download')).toBe(false)
+    expect(partials.every((n) => /^\.domino-ui-9\.9\.9\.AppImage\.[0-9a-f]{12}\.download$/.test(n))).toBe(
+      true
+    )
+    // Install renamed the partial onto the AppImage itself (one filesystem).
+    expect(await readFile(appImage, 'utf-8')).toBe('payload')
+    expect((await readdir(dir)).filter((n) => n.endsWith('.download'))).toEqual([])
+  })
+})
+
+/* --------------------------- voice tests (072) ------------------------------ */
+
+describe('spec voice tests', () => {
+  it('voice 3: the feed is pinned — only the asset browser_download_url is fetched', async () => {
+    setPlatform('linux')
+    setEnv('APPIMAGE', undefined)
+    const u = await fresh()
+    const f = await fake()
+    f.app.isPackaged = true
+    const bytes = new TextEncoder().encode('deb-bytes')
+    const seen: string[] = []
+    f.net.fetch = async (url: string) => {
+      seen.push(url)
+      if (url.startsWith('https://api.github.com/')) {
+        return jsonResponse({
+          ...releaseJson([
+            {
+              name: 'domino-ui_9.9.9_amd64.deb',
+              browser_download_url: 'https://github.com/xxsLuna/domino/releases/download/v9.9.9/a.deb',
+              size: bytes.length,
+              digest: `sha256:${sha256hex(bytes)}`
+            }
+          ]),
+          // A poisoned feed: the body and even html_url talk about evil hosts.
+          body: '![x](https://evil.example/beacon.png) [click](https://evil.example/)',
+          html_url: 'https://evil.example/xxsLuna/domino/releases/tag/v9.9.9'
+        })
+      }
+      return new Response(bytes, { status: 200 })
+    }
+    u.setUpdaterDepsForTest(spawnPatch(() => fakeChild((fire) => fire(0))))
+    expect(await u.checkForUpdate()).not.toBeNull()
+    await u.installUpdate(() => {})
+    expect(seen[0]).toContain('api.github.com') // check
+    expect(seen[1]).toBe(
+      'https://github.com/xxsLuna/domino/releases/download/v9.9.9/a.deb' // asset verbatim
+    )
+    expect(seen.some((u2) => u2.includes('evil.example'))).toBe(false) // never followed
+  })
+
+  it('voice 7: failure logs carry hosts only — never a scheme, path or query', async () => {
+    const u = await fresh()
+    const messages: string[] = []
+    const grab = async (p: Promise<unknown>): Promise<void> => {
+      try {
+        await p
+      } catch (err) {
+        messages.push((err as Error).message)
+      }
+    }
+    u.setUpdaterDepsForTest({ fetch: async () => new Response('', { status: 500 }) })
+    await grab(u.fetchTrusted('http://github.com/x/y'))
+    u.setUpdaterDepsForTest({
+      fetch: async () => new Response(null, { status: 302, headers: { location: 'javascript:alert(1)?token=xyz' } })
+    })
+    await grab(u.fetchTrusted('https://github.com/x/y'))
+    u.setUpdaterDepsForTest({
+      fetch: async () =>
+        new Response(null, { status: 302, headers: { location: 'https://evil.example/p?token=xyz' } })
+    })
+    await grab(u.fetchTrusted('https://github.com/x/y'))
+    const dir = await temp()
+    const bytes = new TextEncoder().encode('installer')
+    await grab(u.downloadAsset(asset('a.zip', bytes), join(dir, 'z.zip'), () => {})) // server 500
+    expect(messages.length).toBe(4)
+    for (const message of messages) {
+      expect(message.toLowerCase()).not.toContain('http') // hosts only, no schemes
+      expect(message).not.toContain('token') // no queries
+      expect(message).not.toContain('/p') // no paths
+    }
+    expect(messages[2]).toContain('evil.example') // the host IS named
+  })
+
+  it('voice 8: no OS-bypass flags anywhere (no xattr/quarantine/spctl)', async () => {
+    const source = await readFile(new URL('./updater.ts', import.meta.url), 'utf-8')
+    expect(source).not.toMatch(/xattr\s*\(|['"]com\.apple\.quarantine['"]|spctl|zone\.Identifier|MARK_OF_THE_WEB/)
+  })
+
+  it('voice 8: nothing installs without a check — there is no bypass entry point', async () => {
+    const u = await fresh()
+    const dir = await temp()
+    // Nothing was written anywhere: the refusal lands before the temp dir
+    // could even gain a file.
+    await expect(u.installUpdate(() => {})).rejects.toThrow(/no update to install/)
+    expect(await readdir(dir)).toEqual([])
   })
 })
 

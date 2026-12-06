@@ -47,6 +47,12 @@ export interface DominoBridge {
     check(): Promise<UpdateInfo | null>
     /** The running app version, straight from the app process (`app.getVersion()`). */
     version(): Promise<string>
+    /**
+     * The last install attempt that never completed (macOS rolled the bundle
+     * back, SmartScreen blocked the installer…), reported exactly once —
+     * reading it clears the marker.
+     */
+    incomplete(): Promise<{ version: string; at: string; asset: string } | null>
     /** Download, install and relaunch; progress and errors arrive via the callbacks. */
     install(onProgress: (p: UpdateProgress) => void, onError: (message: string) => void): void
     /**
@@ -111,6 +117,7 @@ const bridge: DominoBridge = {
   update: {
     check: () => ipcRenderer.invoke('update:check'),
     version: () => ipcRenderer.invoke('update:version'),
+    incomplete: () => ipcRenderer.invoke('update:incomplete'),
     install: (onProgress, onError) => {
       const progress = (_e: IpcRendererEvent, p: UpdateProgress): void => {
         // A cancelled download ends the exchange: the modal returns to

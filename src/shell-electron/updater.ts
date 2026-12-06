@@ -1,8 +1,8 @@
 import { app, net } from 'electron'
 import { spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
-import { chmod, lstat, mkdtemp, readdir, rename, rm } from 'node:fs/promises'
+import { chmod, lstat, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { isNewer, RELEASES_REPO as REPO, RELEASES_URL } from '@core/version'
@@ -131,8 +131,14 @@ export async function fetchTrusted(url: string, signal?: AbortSignal): Promise<R
     } catch {
       throw new Error('update asset has an invalid download URL')
     }
-    if (target.protocol !== 'https:')
-      throw new Error(`refusing to download an update over ${target.protocol} (https only)`)
+    if (target.protocol !== 'https:') {
+      // Hosts only, never a URL: these strings reach the log and the modal.
+      throw new Error(
+        target.protocol === 'http:'
+          ? `refusing to download an update over an unencrypted link from ${target.hostname}`
+          : `refusing to download an update over an unusable ${target.protocol.slice(0, -1)} link`
+      )
+    }
     if (!trustedDownloadHost(target.hostname)) {
       throw new Error(`refusing to download an update from ${target.hostname}`)
     }
@@ -142,7 +148,7 @@ export async function fetchTrusted(url: string, signal?: AbortSignal): Promise<R
         throw new Error('the update download bounced through too many redirects')
       }
       const loc = res.headers.get('location')
-      if (!loc) throw new Error(`the update redirected with no destination (HTTP ${res.status})`)
+      if (!loc) throw new Error(`the update redirected with no destination (status ${res.status})`)
       try {
         current = new URL(loc, current).href
       } catch {
@@ -247,7 +253,7 @@ export async function downloadAsset(
   } finally {
     if (headTimer) clearTimeout(headTimer)
   }
-  if (!res.ok || !res.body) throw new Error(`download failed: HTTP ${res.status}`)
+  if (!res.ok || !res.body) throw new Error(`the download server answered ${res.status}`)
   const total = Number(res.headers.get('content-length')) || asset.size
   // Never write much more than the release says the asset weighs (disk-fill guard).
   const limit = Math.max(asset.size, total) + 1_048_576
@@ -313,6 +319,104 @@ export async function downloadAsset(
     await rm(dest, { force: true })
     throw new Error('downloaded file failed its checksum')
   }
+}
+
+/** What one install attempt writes down before the installer takes over. */
+export interface UpdateAttempt {
+  version: string
+  at: string
+  /** The asset file name downloaded for this attempt. */
+  asset: string
+}
+
+const ATTEMPT_FILE = 'update-attempt.json'
+const attemptPath = (): string => join(app.getPath('userData'), ATTEMPT_FILE)
+
+/* ---------------------- install-outcome marker (defect a) ---------------------- */
+
+/**
+ * A swap can fail quietly: macOS rolls the old bundle back, SmartScreen
+ * blocks the silent installer, and the app simply keeps running the old
+ * version. So every attempt records itself first, and the next run compares
+ * the marker against the version actually in use — a leftover marker means
+ * the update did not complete, and the modal says so instead of going quiet.
+ */
+async function recordAttempt(version: string, asset: string): Promise<void> {
+  const marker: UpdateAttempt = { version, at: new Date().toISOString(), asset }
+  // Atomic: written beside the target under a private name, then renamed
+  // into place, so the next launch sees the whole marker or none of it. A
+  // failure here aborts the install — an attempt nothing can later verify
+  // must not be allowed to go quietly.
+  const file = attemptPath()
+  const tmp = `${file}.${randomBytes(6).toString('hex')}.tmp`
+  try {
+    await writeFile(tmp, JSON.stringify(marker), { mode: 0o600 })
+    await rename(tmp, file)
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => undefined)
+    throw err
+  }
+}
+
+/**
+ * The answer for the next run: the failed attempt, once. The marker is
+ * cleared on reading — a success (the running version matches what was
+ * attempted) goes silent, and a failure gets exactly one modal about it.
+ */
+export async function incompleteUpdate(): Promise<UpdateAttempt | null> {
+  const file = attemptPath()
+  let raw: string
+  try {
+    raw = await readFile(file, 'utf-8')
+  } catch {
+    // No marker: no attempt, or one already reported. An unreadable marker
+    // goes the same way — delete what may be there and ignore it.
+    await rm(file, { force: true }).catch(() => undefined)
+    return null
+  }
+  await rm(file, { force: true })
+  let marker: Partial<UpdateAttempt> | null
+  try {
+    marker = JSON.parse(raw) as Partial<UpdateAttempt>
+  } catch {
+    marker = null // a torn marker is a spent marker
+  }
+  if (!marker || typeof marker.version !== 'string') return null
+  if (marker.version === app.getVersion()) return null // the update took
+  return {
+    version: marker.version,
+    at: typeof marker.at === 'string' ? marker.at : '',
+    asset: typeof marker.asset === 'string' ? marker.asset : ''
+  }
+}
+
+/* --------------------- stale-download sweep at startup (defect b) -------------------- */
+
+/**
+ * Partial downloads live under our own name prefixes (a random-suffixed
+ * `.domino-ui-*.download` next to an AppImage, `domino-update-*` temp
+ * dirs elsewhere), so a startup sweep can clear what a crashed run left
+ * without touching anything else in those directories.
+ */
+export async function cleanStaleDownloads(): Promise<void> {
+  const spots: Array<[string, RegExp]> = [[tmpdir(), /^domino-update-/]]
+  const appImage = process.env.APPIMAGE
+  if (appImage) spots.push([dirname(appImage), /^\.domino-ui-.*\.download$/])
+  await Promise.all(
+    spots.map(async ([dir, pattern]) => {
+      let names: string[]
+      try {
+        names = await readdir(dir)
+      } catch {
+        return
+      }
+      await Promise.all(
+        names
+          .filter((n) => pattern.test(n))
+          .map((n) => rm(join(dir, n), { recursive: true, force: true }))
+      )
+    })
+  )
 }
 
 function run(cmd: string, args: string[]): Promise<void> {
@@ -433,9 +537,15 @@ export async function installUpdate(onProgress: (p: UpdateProgress) => void): Pr
       ? process.env.APPIMAGE
       : undefined
   // A fresh temp dir per attempt: a previous attempt's partial file is never
-  // reused, and every name here is new.
+  // reused, and every name here is new. The AppImage's own directory is
+  // permanent, so the partial lives there under an always-random suffix —
+  // a predictable `.domino-ui-….download` could be pre-created (or symlinked)
+  // by anything that can write that folder, and stale ones are swept at startup.
   const dir = appImage ? dirname(appImage) : await mkdtemp(join(tmpdir(), 'domino-update-'))
-  const file = join(dir, appImage ? `.${asset.name}.download` : asset.name)
+  const file = join(
+    dir,
+    appImage ? `.${asset.name}.${randomBytes(6).toString('hex')}.download` : asset.name
+  )
   const controller = new AbortController()
   active = { controller, downloading: true }
   try {
@@ -450,7 +560,11 @@ export async function installUpdate(onProgress: (p: UpdateProgress) => void): Pr
     if (active) active.downloading = false
   }
   // From here the installer owns the process: cancel is no longer an option,
-  // and the modal must say "already started" rather than pretend.
+  // and the modal must say "already started" rather than pretend. The attempt
+  // is written down atomically first — if that write fails, the install stops
+  // here with the error shown, and a swap that later fails quietly (macOS
+  // rollback, SmartScreen) surfaces on the next run instead of vanishing.
+  await recordAttempt(pending.info.version, asset.name)
   onProgress({ phase: 'install' })
   if (process.platform === 'darwin') await installMac(file, dir)
   else if (process.platform === 'win32') installWindows(file)
