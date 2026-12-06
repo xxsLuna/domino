@@ -11,13 +11,14 @@
 | `downloading(%)` | 지금 설치 | ProgressBar + % | **[취소]** 2단계 확인(“부분 파일 폐기·처음부터”), 닫기=나중에(취소 겸함) | e2e `downloading` |
 | `installing` | 본문 완료·digest 검증 후 | “이미 시작됨, 곧 재시작” | 취소 버튼 없음, 나중에 비활성, Esc/스크림 차단 | e2e `installing` |
 | `failed` | 다운로드/검증/설치/권한 오류 | 사유(호스트만 포함) `role=alert` | 다시 시도(주, 0바이트부터) / GitHub 릴리스 열기(보조, “무결성 확인 없음” 표기), 자동 이동 없음 | e2e `failed` |
-| `hidden` | 나중에(X/스크림/Esc 포함) | localStorage `update.skip.<version>` = 세션(그 버전) 스킵. 설정>정보/업데이트에서 재호출 가능 | | e2e `re-entry` |
+| `hidden` | 나중에(X/스크림/Esc 포함) | `update.skip.<version>`(localStorage, 시각 기록) = 그 버전 스킵 + 설정 아이콘 24h 점. 설정>정보/업데이트에서 재호출 가능 | | e2e `re-entry` |
+| `incomplete` | 이전 설치 마커와 현재 버전 불일치 | "업데이트가 완료되지 않았습니다 — GitHub에서 다시 받기" (role=alert) | [GitHub에서 다시 받기]=openReleases, 나중에=마커 소거·스킵. 1회만 표시 | 단위 5케이스 + e2e `incomplete` |
 | `handedOff` | Android | 브라우저에 APK 인계 안내 | 닫기 | 현행 폴백 유지(0.8.0에서 교체) |
 
 ## 게이트
 
 - `npm ci` → `tsc`(node+web) → `vitest` **1340 passed / 1 skipped** → `eslint` **0 errors**(경고 22는 base와 동일 개수)
-- e2e(해당): `update-dialog.spec.ts` 7/7(검수 반영 후), `dialog-a11y` `i18n` `home` `a11y-targets` `consent` 재실행 24/24 통과. 전체 e2e는 CI.
+- e2e(해당): `update-dialog.spec.ts` **10/10**(4상태+focus/trap/Esc·실패 토스트·마커 모달·스톨 안내·360px·재진입+24h 점), `dialog-a11y` `i18n` `home` 재실행 통과. 전체 e2e는 CI.
 - 스크린샷(모달 4상태): `available.png` `downloading.png` `installing.png` `failed.png` (본 디렉터리)
 
 ## 시즈쿠 음성 테스트 (2b·5·7) — `updater.test.ts` verbose 실제 출력
@@ -58,6 +59,30 @@
 
 - linux/AppImage, linux/deb: `setBeforeExit`(렌더러+스토어 전체 flush)가 `app.exit`보다 먼저 실행됨을 순서 배열로 단정 (`['spawn:pkexec','flush']`, `['flush','after']` + exitCalls).
 - win/mac: `app.quit()` 경유 — `mainFlow.test.ts > self-update wiring > before-quit holds the exit, asks the renderer to flush, then quits`이 고정(`setBeforeExit`도 동일 flush 등록).
+
+## 스펙 확정분 반영 (072-update-modal.md 6·7 + 사쿠라 A절)
+
+- **6. 설치 결과 마커**: 설치 인도 인계 직전 `update-attempt.json`(버전·시각·자산명) 기록(`updater.ts recordAttempt`) → 다음 실행에서 `incompleteUpdate()`가 현재 버전과 비교·**1회만** 보고(읽으면 마커 소거). 불일치 시 모달 "업데이트가 완료되지 않았습니다 — GitHub에서 다시 받기" + `[GitHub에서 다시 받기]`(openReleases) — macOS 롤백·SmartScreen 조용한 실패 금지. 취소/실패 다운로드는 마커를 남기지 않음(시도 자체가 없었으므로). 테스트: 마커 5케이스(기록/미기록/성공 소거/1회 보고/깨진 마커).
+- **7. AppImage 임시 이름**: `dirname(APPIMAGE)`에 `.<asset>.<16hex>.download` **항상 무작위**(정적 이름 충돌·선점 방지), `cleanStaleDownloads()`가 **시작 시** 잔여물(`.domino-ui-*.download`, tmp `domino-update-*`) 정리. 최종 rename은 같은 디렉터리(=同一 filesystem)에서 `chmod 755` 후 수행. 테스트: 잔여물 정리 2케이스 + 무작위 이름 정규식 단정.
+- **출처 = 릴리스 저장소**: 사실 블록 출처를 `github.com/xxsLuna/domino`(저장소)로 표시 — 자산 리다이렉트 호스트가 아닌 "어디서 받는가". 해시 미노출.
+- **installing 문구**: "설치 프로그램을 실행하고 앱을 닫습니다"(사실 블록) / "…닫았습니다. 곧 다시 시작됩니다."(설치 중) — 취소 버튼 숨김 유지.
+- **스톨 안내**: 다운로드·설치 중 60초 무통신 시 "계속 진행 중…"(`__UPDATE_STALL_MS__`로 주입 가능, e2e 400ms) — 창을 앞세우지 않음(권한 프롬프트 가림 없음).
+- **360px**: 자산명 `break-all` + `min-w-0` — 가로 스크롤 0, 모달 max-height 뷰포트 제한(기존 오버레이 규칙), 푸터는 뷰포트 안 유지(e2e `360px`케이스).
+- **재진입**: "나중에" = `update.skip.<version>`(localStorage, 스킵 **시각** 저장) → 설정 아이콘 **24h 점**(`hasRecentSkip`, `.update-dot`) + 설정>정보>업데이트 확인 상시. 스킵 값 단정 e2e 갱신(타임스탬프).
+- **확인 실패(B1)**: 실패는 `update|latest|failed` 3분류 → 실패=토스트+콘솔, 성공 시에만 모달.
+
+### 음성 테스트 8 고정 위치 (`updater.test.ts`)
+
+| # | 항목 | 테스트 |
+|---|---|---|
+| 1 | digest 없음 = 파일 생성 전 throw | `digest-or-refuse > refuses an asset with digest …` (fetch 0회·디렉터리 비음) |
+| 2 | 자산 불일치 | `asset selection > never falls back to another architecture's .exe` 등 3건 |
+| 3 | 피드 고정(본문 악성 URL 무시) | `spec voice tests > voice 3` ( 자산 URL 정확·evil.example 미접근) |
+| 4 | symlink 거부 | `temp file hygiene > refuses to write through a symbolic link` (대상 무변경) |
+| 5 | 부분 파일 재사용 금지·시작 시 정리 | `writes 0600 and starts over…` + `stale-download sweep` 2건(무작위 이름 정규식 포함) |
+| 6 | 취소=abort·잔여물 0·처음부터 | `download cancel` 2건 |
+| 7 | 로그는 호스트만 | `voice 7` (실패 메시지 4종 http/쿼리/경로 0) |
+| 8 | 우회 플래그 0·차단 시 openReleases만 | `voice 8` 2건(소스 스캔 + check 없이 설치 불가) + e2e failed 상태의 열기 버튼 |
 
 ## 검수 1차 반영
 
