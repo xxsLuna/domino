@@ -22,6 +22,17 @@ allprojects {
         google()
         mavenCentral()
     }
+    configurations.all {
+        resolutionStrategy {
+            // Kotlin 1.8 merged kotlin-stdlib-jdk7/jdk8 into kotlin-stdlib,
+            // but coroutines 1.6.x still pins the 1.6.21 wrappers — whose
+            // now-duplicate classes fail the instrumented-test dex merge.
+            // The 1.8.22 wrappers are empty relocation jars; forcing them
+            // keeps one class set (stdlib 1.8.22 is already what resolves).
+            force "org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.22"
+            force "org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.22"
+        }
+    }
 }
 
 task clean(type: Delete) {

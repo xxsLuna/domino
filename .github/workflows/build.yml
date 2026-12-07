@@ -130,6 +130,11 @@ jobs:
           cache: gradle
       - run: npm ci
       - run: npm run android:sync
+      # The instrumented suites (FileProvider contract, download pipeline,
+      # gates) are part of the change's acceptance; no emulator runs here, so
+      # this at least keeps them compiling against the shipped manifest.
+      - name: Compile instrumented tests
+        run: cd android && ./gradlew --no-daemon assembleDebugAndroidTest
       - name: Build APK
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}

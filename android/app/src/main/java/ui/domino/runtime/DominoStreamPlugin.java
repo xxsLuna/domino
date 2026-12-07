@@ -384,7 +384,7 @@ public class DominoStreamPlugin extends Plugin {
      * unknown-host "?") passes through. The ranges match the JS policy module
      * (src/core/net/external.ts) — same rules, enforced on both sides.
      */
-    private static String maskHost(String host) {
+    static String maskHost(String host) {
         if (host == null || host.isEmpty() || host.equals("?")) {
             return "?";
         }

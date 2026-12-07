@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The self-update exposure surface (design D3/D3-a): filesDir/updates/ —
+     the download-and-handoff directory for release APKs — and nothing else.
+     One entry, no path="."; the marker file and every other app file stay
+     unaddressable from outside. The share provider's own paths file is
+     untouched and deliberately kept separate. -->
+<paths>
+    <files-path name="updates" path="updates/" />
+</paths>

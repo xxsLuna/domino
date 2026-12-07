@@ -51,6 +51,9 @@
 
         </activity>
 
+        <!-- Unchanged share provider (image/cache sharing): whatever it
+             exposed before, it still exposes — this feature touched nothing
+             in its declaration or its paths file. -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -60,9 +63,38 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths"></meta-data>
         </provider>
+
+        <!-- The self-update exposure (design 0.8.0 D3/D3-a): a second
+             standard androidx FileProvider with its own authority and its
+             own paths file, exposing filesDir/updates/ and nothing else —
+             no path=".", no cache/external roots, no intent-filter. A URI
+             leaves this app only through the explicit one-time READ grant
+             on the install intent (DominoInstallPlugin). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.updates"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/update_file_paths" />
+        </provider>
     </application>
 
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- The in-app update hands an APK to the system installer (API 26+
+         requires this to be declared for canRequestPackageInstalls(); the
+         DominoInstall path is the only place it is ever exercised). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!-- Package visibility on targetSdk 30+ (D6): which app can answer the
+         install intent, so the handoff can name the failure when none can. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="application/vnd.android.package-archive" />
+        </intent>
+    </queries>
 </manifest>

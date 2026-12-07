@@ -15,6 +15,9 @@ public class MainActivity extends BridgeActivity {
         // Streaming HTTP for LLM SSE: CapacitorHttp's patched fetch buffers the
         // whole body, so streamed answers need their own native connection.
         registerPlugin(DominoStreamPlugin.class);
+        // 0.8.0 self-update: native APK download, verification gates and the
+        // one-time-grant FileProvider handoff to the system installer.
+        registerPlugin(DominoInstallPlugin.class);
         // Draw behind the status/navigation bars; the web app pads itself with
         // the safe-area insets Capacitor's SystemBars plugin provides.
         // Bars start DARK (light icons, transparent): auto-detection keyed off

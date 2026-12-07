@@ -18,9 +18,10 @@ public class ExampleInstrumentedTest {
 
     @Test
     public void useAppContext() throws Exception {
-        // Context of the app under test.
+        // Context of the app under test — the template's id predates this
+        // manifest: what actually installs here is Domino itself.
         Context appContext = InstrumentationRegistry.getInstrumentation().getTargetContext();
 
-        assertEquals("com.getcapacitor.app", appContext.getPackageName());
+        assertEquals("ui.domino.runtime", appContext.getPackageName());
     }
 }
