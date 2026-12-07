@@ -8,6 +8,7 @@ import static org.junit.Assert.fail;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
 import android.net.Uri;
 
@@ -21,17 +22,21 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import java.io.File;
-import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 
 /**
- * The FileProvider contract (design D3/D3-a; negative tests 14, 15, 16, 17)
- * against the REAL provider of this app: updates/ is the only exposed path,
- * the handoff grants exactly one-time READ to exactly one target, write
- * access does not exist, and anything outside the updates directory — or
- * reached through a symlink that leaves it — cannot become a URI at all.
+ * The FileProvider contract (design D3/D3-a; spec negatives 14, 15a, 15b,
+ * 15c, 16a, 17a) against the REAL provider of this app. One standard
+ * androidx FileProvider, one exposed path, one-time READ to one target and
+ * nothing else: every refusal here is the standard class behaving exactly
+ * as declared — no subclass, no override, no second surface.
+ *
+ * Per spec: write access is NOT probed through openFile (this test runs as
+ * the provider's own uid, which bypasses grant checks — negative 16's note),
+ * it is pinned by the intent flags (16a) and the source grep (16b, in
+ * SourceContractTest).
  */
 @RunWith(AndroidJUnit4.class)
 public class FileProviderContractTest {
@@ -56,15 +61,16 @@ public class FileProviderContractTest {
 
     @Test
     public void anApkInsideUpdatesIsExposedWithTheInstallerMimeType() throws Exception {
-        // Negative test 17 (positive half): the one path that works, with
-        // the type the installer matches on — served by the standard
-        // FileProvider's extension lookup, no custom provider involved.
         File apk = put(APK_NAME, "bytes");
         Uri uri = DominoInstallPlugin.installUriFor(ctx, updates, apk);
         assertEquals("content", uri.getScheme());
-        // The UPDATES authority — a distinct provider from the app's share
-        // fileprovider, with its own one-entry paths file.
-        assertEquals(ctx.getPackageName() + ".updates", uri.getAuthority());
+        assertEquals(ctx.getPackageName() + ".fileprovider", uri.getAuthority());
+        // The registered provider is the STANDARD class — getType is its
+        // extension lookup, never overridden (there is no subclass to
+        // override it; SourceContractTest pins the absence in source).
+        ProviderInfo provider = ctx.getPackageManager()
+            .resolveContentProvider(ctx.getPackageName() + ".fileprovider", 0);
+        assertEquals("androidx.core.content.FileProvider", provider.name);
         assertEquals(
             "application/vnd.android.package-archive",
             ctx.getContentResolver().getType(uri)
@@ -72,29 +78,10 @@ public class FileProviderContractTest {
     }
 
     @Test
-    public void writeModesAreRefusedOnTheExposedUri() throws Exception {
-        // Negative test 16: the standard FileProvider only reads; a WRITE
-        // grant was never even possible.
-        File apk = put(APK_NAME, "bytes");
-        Uri uri = DominoInstallPlugin.installUriFor(ctx, updates, apk);
-        try {
-            ctx.getContentResolver().openFileDescriptor(uri, "w");
-            fail("openFile(\"w\") must fail on the install provider");
-        } catch (FileNotFoundException expected) {
-            /* the design's exact refusal */
-        }
-        try {
-            ctx.getContentResolver().openFileDescriptor(uri, "rw");
-            fail("openFile(\"rw\") must fail on the install provider");
-        } catch (FileNotFoundException expected) {
-            /* ditto */
-        }
-    }
-
-    @Test
     public void aForeignExtensionInsideUpdatesIsNotTheInstallerType() throws Exception {
-        // Negative test 17 (negative half): non-APK MIME is never the
-        // package-archive type the install intent carries.
+        // The standard lookup's own verdict on a non-APK name (positive
+        // backing for "getType is the standard one's"): an unknown
+        // extension is never the package-archive type the install matches.
         File other = put("payload.binz", "bytes");
         Uri uri = DominoInstallPlugin.installUriFor(ctx, updates, other);
         String type = ctx.getContentResolver().getType(uri);
@@ -103,9 +90,9 @@ public class FileProviderContractTest {
 
     @Test
     public void filesOutsideUpdatesCannotBecomeUris() throws Exception {
-        // Negative test 14: the marker's own location (same filesDir, one
-        // level up) and a cache file are both outside the exposure — and
-        // the canonical re-check raises before the provider is consulted.
+        // Negative 14: the marker's own location (same filesDir, one level
+        // up) and a cache file are both outside the exposure — and the
+        // canonical re-check raises before the provider is consulted.
         File marker = new File(ctx.getFilesDir(), UpdateMarker.FILE_NAME);
         putAt(marker, "{}");
         try {
@@ -127,8 +114,8 @@ public class FileProviderContractTest {
 
     @Test
     public void aSymlinkLeavingUpdatesIsRefused() throws Exception {
-        // Negative test 14 (symlink half): the name sits inside updates/,
-        // the bytes do not — canonical containment is what decides.
+        // Negative 14 (symlink half): the name sits inside updates/, the
+        // bytes do not — canonical containment is what decides.
         File outside = new File(ctx.getCacheDir(), "target.apk");
         putAt(outside, "bytes");
         File link = new File(updates, APK_NAME);
@@ -148,25 +135,45 @@ public class FileProviderContractTest {
     }
 
     @Test
-    public void theInstallIntentCarriesExactlyAReadOnlyOneTimeGrant() throws Exception {
-        // Negative tests 15/16 (intent half): READ granted, WRITE absent,
+    public void theInstallIntentGrantsReadOnceAndNothingElse() throws Exception {
+        // Negative 15b (intent-level check): READ present, WRITE absent,
         // nothing persistent — the grant's whole scope in one assertion.
         File apk = put(APK_NAME, "bytes");
         Uri uri = DominoInstallPlugin.installUriFor(ctx, updates, apk);
-        Intent intent = DominoInstallPlugin.installIntentFor(uri);
-        assertEquals(Intent.ACTION_VIEW, intent.getAction());
-        assertEquals("application/vnd.android.package-archive", intent.getType());
-        int flags = intent.getFlags();
+        int flags = DominoInstallPlugin.installIntentFor(uri).getFlags();
         assertTrue("the READ grant must be present", (flags & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0);
         assertEquals("no WRITE grant, ever", 0, flags & Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
         assertEquals("no persisted grant", 0, flags & Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
     }
 
     @Test
+    public void theInstallIntentCarriesNoWriteGrantFlag() throws Exception {
+        // Negative 16a (flag-check unit, stated on its own per spec): the
+        // one handoff intent nowhere asks to write the shared file back.
+        File apk = put(APK_NAME, "bytes");
+        Uri uri = DominoInstallPlugin.installUriFor(ctx, updates, apk);
+        Intent intent = DominoInstallPlugin.installIntentFor(uri);
+        assertEquals(0, intent.getFlags() & Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+    }
+
+    @Test
+    public void theInstallIntentTypeIsTheConstantPackageArchive() throws Exception {
+        // Negative 17a (intent half): the type is the constant, not a
+        // getType() round-trip — SourceContractTest pins the source side.
+        File apk = put(APK_NAME, "bytes");
+        Uri uri = DominoInstallPlugin.installUriFor(ctx, updates, apk);
+        Intent intent = DominoInstallPlugin.installIntentFor(uri);
+        assertEquals(Intent.ACTION_VIEW, intent.getAction());
+        assertEquals("application/vnd.android.package-archive", intent.getType());
+    }
+
+    @Test
     public void theInstallerLosesAccessTheMomentTheGrantIsRevoked() throws Exception {
-        // Negative test 15 (grant half), checked as the OTHER app sees it:
-        // grant READ → the installer's uid may read; WRITE stays DENIED
-        // (negative test 16's grant half); revoke → DENIED again.
+        // Negative 15a, checked as the GRANTED package sees it: grant READ
+        // → the installer's permission reads; WRITE stays DENIED; after
+        // revokeUriPermission → checkUriPermission READ == DENIED. (Same-uid
+        // probing is meaningless per the spec's note, so the check runs
+        // against the real handoff counterpart's uid.)
         File apk = put(APK_NAME, "bytes");
         Uri uri = DominoInstallPlugin.installUriFor(ctx, updates, apk);
         Intent probe = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive");

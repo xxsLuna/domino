@@ -142,7 +142,7 @@ public class InstallPipelineTest {
     public void aRedirectToAForeignHostIsRefusedWithoutContactingIt() throws Exception {
         // Negative test 9: allowed host 302s to evil.example — the policy
         // refuses the LOCATION, so the server must see exactly one request.
-        server = new TestHttpServer(TestHttpServer.Response.found("http://evil.example/x.apk"));
+        server = new TestHttpServer(TestHttpServer.Response.found("https://evil.example/x.apk"));
         try {
             downloader.download("evil", server.url("/start"), "domino-ui-0.9.9-android.apk", zeros(64), null, noCancel());
             fail("expected REDIRECT_HOST");
@@ -221,6 +221,18 @@ public class InstallPipelineTest {
         File[] files = updates.listFiles();
         assertNotNull(files);
         assertEquals("updates/ must be left clean", 0, files.length);
+    }
+
+    @Test
+    public void theUpdatesDirAndTheMarkerArePrivateToTheApp() throws Exception {
+        // D5's storage rule, asserted on-device rather than assumed: the
+        // prepared dir is 0700 and the marker written through the real
+        // writer is 0600 — nothing in this feature lands world-readable.
+        downloader.prepareDir();
+        writeMarker("9.9.9");
+        assertEquals(0700, android.system.Os.stat(updates.getAbsolutePath()).st_mode & 0777);
+        assertEquals(0600, android.system.Os.stat(
+            new File(ctx.getFilesDir(), UpdateMarker.FILE_NAME).getAbsolutePath()).st_mode & 0777);
     }
 
     private static AtomicBoolean noCancel() {

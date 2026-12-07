@@ -88,7 +88,18 @@ public final class ApkDownloader {
         updatesDir.setExecutable(true, true);
         updatesDir.setReadable(true, true);
         updatesDir.setWritable(true, true);
-        if (!canonicalDir().equals(updatesDir.getAbsolutePath())) {
+        // Containment, said canonical-to-canonical: an OEM may mount the
+        // app's own data root through a symlinked ancestor (Samsung's
+        // /data/user does exactly that), and only the updates directory
+        // ITSELF being a symlink is the attack. Absolute-vs-canonical
+        // would refuse those devices for the wrong reason.
+        String expected;
+        try {
+            expected = new File(filesDir.getCanonicalFile(), DIR_NAME).getAbsolutePath();
+        } catch (IOException e) {
+            throw new Failure("DIR_UNSAFE");
+        }
+        if (!canonicalDir().equals(expected)) {
             throw new Failure("DIR_UNSAFE");
         }
         File[] stale = updatesDir.listFiles();

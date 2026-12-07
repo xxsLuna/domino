@@ -51,9 +51,15 @@
 
         </activity>
 
-        <!-- Unchanged share provider (image/cache sharing): whatever it
-             exposed before, it still exposes — this feature touched nothing
-             in its declaration or its paths file. -->
+        <!-- The app's only content surface (design D3/D3-a): the existing
+             standard androidx FileProvider, kept — no custom provider, no
+             subclass (getType is the standard one's extension lookup), no
+             intent-filter. Its paths file exposes filesDir/updates/ and
+             nothing else: the old path="." external/cache entries are gone
+             (no runtime code used them), so a marker or stray file can never
+             be addressed from outside. A URI leaves this app only through
+             the explicit one-time READ grant on the install intent
+             (DominoInstallPlugin). -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -61,23 +67,7 @@
             android:grantUriPermissions="true">
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/file_paths"></meta-data>
-        </provider>
-
-        <!-- The self-update exposure (design 0.8.0 D3/D3-a): a second
-             standard androidx FileProvider with its own authority and its
-             own paths file, exposing filesDir/updates/ and nothing else —
-             no path=".", no cache/external roots, no intent-filter. A URI
-             leaves this app only through the explicit one-time READ grant
-             on the install intent (DominoInstallPlugin). -->
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.updates"
-            android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/update_file_paths" />
+                android:resource="@xml/file_paths" />
         </provider>
     </application>
 

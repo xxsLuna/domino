@@ -441,9 +441,11 @@ public class DominoInstallPlugin extends Plugin {
      * still live inside updates/ once symlinks are resolved — canonical
      * containment is re-verified BEFORE the standard FileProvider is asked
      * for a URI, and escapes raise IllegalArgumentException. No custom
-     * provider exists: the app's second standard androidx FileProvider
-     * ({@code ${applicationId}.updates}) exposes updates/ and nothing else,
-     * separate from the share provider's own paths.
+     * provider exists: the app's one standard androidx FileProvider, whose
+     * paths file exposes updates/ and nothing else, answers the URI — and
+     * its standard getType decides MIME from the extension (never
+     * overridden, never consulted here: the install intent's type is a
+     * constant).
      */
     static Uri installUriFor(Context context, File updatesDir, File apk) throws IOException {
         String dir = updatesDir.getCanonicalPath();
@@ -451,7 +453,7 @@ public class DominoInstallPlugin extends Plugin {
         if (!canonical.startsWith(dir + File.separator) || !apk.isFile()) {
             throw new IllegalArgumentException("handoff file escapes the updates directory");
         }
-        return FileProvider.getUriForFile(context, context.getPackageName() + ".updates", apk);
+        return FileProvider.getUriForFile(context, context.getPackageName() + ".fileprovider", apk);
     }
 
     /** The one install intent (D3-a): one-time READ grant, no WRITE, no filters. */

@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<paths xmlns:android="http://schemas.android.com/apk/res/android">
-    <external-path name="my_images" path="." />
-    <cache-path name="my_cache_images" path="." />
+<!-- The complete exposure surface (design D3/D3-a, spec 17b): filesDir/
+     updates/ — the download-and-handoff directory for release APKs — and
+     nothing else. One entry on purpose: the old catch-all path="." entries
+     (external- and cache-path, used by no runtime code) are deleted, so a
+     marker file or any future stray file can never be opened by another
+     app. The only URI this app ever shares is the install handoff's. -->
+<paths>
+    <files-path name="updates" path="updates/" />
 </paths>
