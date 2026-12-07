@@ -135,6 +135,8 @@ jobs:
       # this at least keeps them compiling against the shipped manifest.
       - name: Compile instrumented tests
         run: cd android && ./gradlew --no-daemon assembleDebugAndroidTest
+      - name: Run JVM unit tests
+        run: cd android && ./gradlew --no-daemon testDebugUnitTest
       - name: Build APK
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
