@@ -8,9 +8,11 @@ import {
   useState
 } from 'react'
 import { Button, ProgressBar, Spinner, Modal, toast } from '@heroui/react'
+import { registerPlugin } from '@capacitor/core'
 import { Icon } from '@core/ui/icons'
 import { isNewer, RELEASES_REPO, RELEASES_URL } from '@core/version'
-import type { UpdateAttempt, UpdateInfo, UpdateProgress } from '../platform'
+import type { UpdateAttempt, UpdateInfo, UpdateSource } from '../platform'
+import { createNativeInstallSource, type DominoInstallPlugin } from '../nativeInstall'
 import { t } from '../i18n'
 import { ModalDialog } from '../dialogModal'
 import { parseReleaseNotes, type NoteLine, type ReleaseNotes } from '../releaseNotes'
@@ -18,23 +20,12 @@ import { isSkipped, skipVersion } from '../updateSkip'
 
 declare const __APP_VERSION__: string
 
-interface UpdateSource {
-  /** desktop installs in place; mobile hands the APK to the system installer. */
-  mode: 'desktop' | 'mobile'
-  check(): Promise<UpdateInfo | null>
-  install(onProgress: (p: UpdateProgress) => void, onError: (message: string) => void): void
-  /** Abort the download in flight; absent where nothing is downloaded here. */
-  cancel?(): void
-  /** A leftover install-attempt marker, answered once; desktop bridge only. */
-  incomplete?(): Promise<UpdateAttempt | null>
-  openReleases(): void
-}
-
-/** Android (Capacitor): self-download lands in 0.8.0; the browser opens the APK. */
-function mobileSource(): UpdateSource | null {
-  const cap = (window as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor
-  if (!cap?.isNativePlatform?.()) return null
-  let apkUrl: string | null = null
+/**
+ * Android without the install plugin (web shell, older build): the browser
+ * route, honestly labeled — the constant release page (D7), no feed URL, no
+ * verification this side of the OS.
+ */
+function browserSource(): UpdateSource {
   return {
     mode: 'mobile',
     async check() {
@@ -53,7 +44,6 @@ function mobileSource(): UpdateSource | null {
       const version = rel.tag_name.replace(/^v/i, '')
       const apk = rel.assets.find((a) => a.name.endsWith('-android.apk'))
       if (!apk || !isNewer(version, __APP_VERSION__)) return null
-      apkUrl = apk.browser_download_url
       return {
         current: __APP_VERSION__,
         version,
@@ -63,12 +53,40 @@ function mobileSource(): UpdateSource | null {
         size: apk.size
       }
     },
-    install(_onProgress, onError) {
-      if (apkUrl) window.open(apkUrl, '_blank', 'noopener')
-      else onError(t('up.noApk'))
+    install(onProgress) {
+      // D7: the constant release-page URL — the asset URL is a redirect feed
+      // the fallback path does not (and per the design, must not) follow.
+      window.open(RELEASES_URL, '_blank', 'noopener')
+      onProgress({ phase: 'handedOff' })
     },
-    openReleases: () => window.open(RELEASES_URL, '_blank', 'noopener')
+    openReleases: () => window.open(RELEASES_URL, '_blank', 'noopener'),
+    note: () => t('up.browserNote')
   }
+}
+
+/**
+ * Android (Capacitor): with the DominoInstall plugin present the update is a
+ * real in-app flow (download → verify → installer handoff, design 0.8.0);
+ * without it the browser route stays the only honest option.
+ */
+function mobileSource(): UpdateSource | null {
+  const cap = (
+    window as {
+      Capacitor?: { isNativePlatform?: () => boolean; isPluginAvailable?: (n: string) => boolean }
+    }
+  ).Capacitor
+  if (!cap?.isNativePlatform?.()) return null
+  if (cap.isPluginAvailable?.('DominoInstall')) {
+    try {
+      return createNativeInstallSource(
+        registerPlugin<DominoInstallPlugin>('DominoInstall'),
+        __APP_VERSION__
+      )
+    } catch {
+      /* plugin proxy unavailable: the browser route below */
+    }
+  }
+  return browserSource()
 }
 
 function useUpdateSource(): UpdateSource | null {
@@ -358,17 +376,12 @@ export const UpdateDialog = forwardRef<UpdateDialogHandle>(function UpdateDialog
   const releasePage = (): void => source.openReleases()
 
   const install = (): void => {
-    if (source.mode === 'mobile') {
-      source.install(
-        () => {},
-        (message) => setState({ kind: 'failed', info, message })
-      )
-      setState({ kind: 'handedOff', info })
-      return
-    }
     setCancelArmed(false)
     setStalled(false)
     lastBeat.current = Date.now()
+    // Mobile too since 0.8.0: the native source downloads first, so the
+    // progress bar and cancel mean something on Android as well — the
+    // browser fallback source reports handedOff without downloading.
     setState({ kind: 'downloading', info, pct: 0 })
     source.install(
       (p) => {
@@ -376,13 +389,15 @@ export const UpdateDialog = forwardRef<UpdateDialogHandle>(function UpdateDialog
         setState(
           p.phase === 'install'
             ? { kind: 'installing', info }
-            : p.phase === 'cancelled'
-              ? { kind: 'available', info }
-              : {
-                  kind: 'downloading',
-                  info,
-                  pct: p.total ? Math.round((p.received / p.total) * 100) : 0
-                }
+            : p.phase === 'handedOff'
+              ? { kind: 'handedOff', info }
+              : p.phase === 'cancelled'
+                ? { kind: 'available', info }
+                : {
+                    kind: 'downloading',
+                    info,
+                    pct: p.total ? Math.round((p.received / p.total) * 100) : 0
+                  }
         )
       },
       (message) => setState({ kind: 'failed', info, message })
@@ -433,7 +448,10 @@ export const UpdateDialog = forwardRef<UpdateDialogHandle>(function UpdateDialog
             </dl>
             <p className="flex items-start gap-1.5 text-xs text-muted">
               <Icon name="alert" size={12} />
-              <span>{source.mode === 'mobile' ? t('up.mobileNote') : t('up.restartWarning')}</span>
+              <span>
+                {source.note?.() ??
+                  (source.mode === 'mobile' ? t('up.mobileNote') : t('up.restartWarning'))}
+              </span>
             </p>
 
             {state.kind === 'failed' ? (
@@ -491,7 +509,7 @@ export const UpdateDialog = forwardRef<UpdateDialogHandle>(function UpdateDialog
 
             {state.kind === 'handedOff' ? (
               <p className="text-sm" role="status">
-                {t('up.apk', { v: info.version })}
+                {source.handoffNote?.(info.version) ?? t('up.apk', { v: info.version })}
               </p>
             ) : null}
 

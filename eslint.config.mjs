@@ -14,6 +14,7 @@ export default tseslint.config(
       'out/**',
       'release/**',
       'android/app/src/main/assets/**',
+      'android/**/build/**',
       'node_modules/**',
       'playwright-report/**',
       'test-results/**',

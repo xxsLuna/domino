@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug builds only (manifest-merged into the main manifest): the
+     instrumented download suite serves its fixtures from a loopback HTTP
+     server, and the redirect fence accepts that one loopback hop. Release
+     builds carry no cleartext permission at all — every production hop is
+     https, so the fence's other half is the platform default. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:networkSecurityConfig="@xml/network_security_config" />
+</manifest>

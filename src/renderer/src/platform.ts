@@ -65,6 +65,29 @@ export type UpdateProgress =
   | { phase: 'install' }
   /** The download was cancelled: the partial file is gone, a retry starts over. */
   | { phase: 'cancelled' }
+  /** Android: the installer took the APK — this app's part is done (0.8.0). */
+  | { phase: 'handedOff' }
+
+/**
+ * Where the update dialog's update comes from: the Electron bridge, or the
+ * mobile sources in UpdateDialog/nativeInstall (desktop semantics unchanged;
+ * the mobile modes gained a real download→verify→handoff flow in 0.8.0).
+ */
+export interface UpdateSource {
+  /** desktop installs in place; mobile hands the APK to the system installer. */
+  mode: 'desktop' | 'mobile'
+  check(): Promise<UpdateInfo | null>
+  install(onProgress: (p: UpdateProgress) => void, onError: (message: string) => void): void
+  /** Abort the download in flight; absent where nothing is downloaded here. */
+  cancel?(): void
+  /** A leftover install-attempt marker, answered once. */
+  incomplete?(): Promise<UpdateAttempt | null>
+  openReleases(): void
+  /** Overrides the "what will happen" line when the default does not fit. */
+  note?(): string
+  /** The line shown once the installer owns the install (Android handoff). */
+  handoffNote?(version: string): string
+}
 
 /** One install attempt the app process recorded before its installer took over. */
 export interface UpdateAttempt {
