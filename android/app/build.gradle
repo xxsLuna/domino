@@ -25,6 +25,7 @@ android {
     }
     signingConfigs {
         release {
+            enableV1Signing true
             if (releaseKeystore) {
                 storeFile file(releaseKeystore)
                 storePassword System.getenv('DOMINO_KEYSTORE_PASSWORD')
