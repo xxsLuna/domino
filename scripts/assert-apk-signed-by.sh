@@ -12,9 +12,11 @@
 #        env APKSIGNER_BIN         apksigner override (test seam; the SDK
 #                                  lookup is skipped when it is set)
 # Exit codes (pinned by scripts/gates-selftest.sh):
-#   0  signed with the expected certificate
-#   1  apksigner could not verify, the digest could not be extracted, or the
-#      digest does not match the expected one
+#   0  signed with the expected certificate and carries a verifying v1 signature
+#   1  apksigner could not verify, the digest could not be extracted, the
+#      digest does not match the expected one, the APK carries no v1
+#      signature (META-INF/CERT.SF), or that v1 signature fails verification
+#      (see the v1 gate below)
 #   2  usage/IO error: ANDROID_CERT_SHA256 unset or empty, the APK is
 #      missing, or neither APKSIGNER_BIN nor the SDK provides apksigner
 set -euo pipefail
@@ -66,4 +68,43 @@ if [ "$DIGEST" != "$EXPECTED_CERT" ]; then
   echo "::error::release APK is not signed with the domino release key"
   exit 1
 fi
+
+# v1 (JAR) signature presence and validity. apksigner verifies whatever
+# scheme is there, so a v2+-only APK passes every check above. The updater's
+# API<28 branch learns a candidate's signers from GET_SIGNATURES
+# (signerFlag() in DominoInstallPlugin, documented there as the META-INF
+# path): keeping the shipped APK v1-shaped makes that read find the domino
+# certificate on every 24-27 device, stock or vendor — a v2+-only release
+# risks reading UNSIGNED on vendor builds whose pre-P archive parsing never
+# consults the signing block (stock AOSP 24/26 does; SignerCompatTest
+# measures it). AGP defaults v1 off at minSdk 24+, so without enableV1Signing
+# this is exactly the APK that would silently ship. The listing is captured,
+# not piped into `grep -q`: under pipefail a matching grep would exit early,
+# SIGPIPE unzip, and fail the pipeline on a passing APK. Failure prints the
+# reason and what META-INF actually carries.
+if ! ENTRIES="$(unzip -l "$APK" 2>&1)"; then
+  echo "::error::release APK $APK cannot be listed with unzip — not a readable zip archive, so its v1 signature cannot be asserted."
+  printf '%s\n' "$ENTRIES"
+  exit 1
+fi
+if ! printf '%s\n' "$ENTRIES" | grep -q 'META-INF/CERT.SF'; then
+  echo "::error::release APK $APK carries no v1 signature (META-INF/CERT.SF missing): the API 24-27 GET_SIGNATURES fallback reads v1-shaped archives and a v2+-only APK risks reading UNSIGNED on devices without signing-block parsing there — breaking the update path. Check enableV1Signing in android/app/build.gradle."
+  echo "META-INF entries in the archive:"
+  printf '%s\n' "$ENTRIES" | grep 'META-INF' || echo "  (none — v2+-only archive)"
+  exit 1
+fi
+echo "release APK carries a v1 signature (META-INF/CERT.SF present)"
+
+# The block must also verify, the way a pre-N device consumes it: pinning the
+# scheme requirement to API 21-23 (where v1 is the only scheme on offer)
+# forces apksigner to validate META-INF itself, so a corrupt or forged v1
+# block fails here instead of mid-update on a phone. apksigner's "not
+# protected by signature" warnings — entries added after JAR signing, normal
+# on release builds — stay green; only a non-zero exit is a failure.
+if ! V1="$("$APKSIGNER" verify --min-sdk-version 21 --max-sdk-version 23 "$APK" 2>&1)"; then
+  echo "$V1"
+  echo "::error::release APK $APK carries a v1 signature that does not verify (apksigner at API 21-23): API 24-27 GET_SIGNATURES readers consume that META-INF block, so the update path would break exactly where the v1 block exists to protect it. Check enableV1Signing in android/app/build.gradle."
+  exit 1
+fi
+echo "release APK v1 signature verifies (apksigner --min-sdk-version 21 --max-sdk-version 23)"
 echo "release APK is signed with the expected certificate: $APK"
