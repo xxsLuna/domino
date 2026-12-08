@@ -342,10 +342,11 @@ public class DominoInstallPlugin extends Plugin {
     }
 
     private static int signerFlag() {
-        // API < 28 cannot read v2/v3-only archives at all; the GET_SIGNATURES
-        // fallback sees v1 only, and a v1-less (v2+-only) release then reads
-        // as UNSIGNED — refused conservatively, which means fallback, not a
-        // wrong install.
+        // API<28 has only GET_SIGNATURES. Stock AOSP 24/26 read the signer
+        // even from a v2-only archive (measured by SignerCompatTest), but
+        // some vendor ports consult the JAR manifest only — so the release
+        // APK carries v1 alongside v2 (asserted by the signing gate), which
+        // keeps this read's outcome independent of the vendor.
         return Build.VERSION.SDK_INT >= 28
             ? PackageManager.GET_SIGNING_CERTIFICATES
             : PackageManager.GET_SIGNATURES;
