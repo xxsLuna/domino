@@ -25,7 +25,7 @@ android {
     }
     signingConfigs {
         release {
-            // v1 exists so the API 24-27 GET_SIGNATURES fallback reads the release certificate on every device (SignerCompatTest runs it on API 24/26 AVDs); never pair it with v2 off — installs would be refused over X-Android-APK-Signed: 2 and Janus would reject the update.
+            // v1 exists so the API 24-27 GET_SIGNATURES fallback reads the release certificate on every device (SignerCompatTest runs it on API 24/26 AVDs); never pair it with v2 off: with X-Android-APK-Signed: 2 declared, an APK stripped of v2 is refused install on Android 7+, and a v1-only release reopens the Janus (prepend-DEX) attack window on API 24-25.
             enableV1Signing true
             if (releaseKeystore) {
                 storeFile file(releaseKeystore)

@@ -119,7 +119,17 @@ STUB_DIGEST="aa11bb22cc33dd44ee55ff6600112233aa11bb22cc33dd44ee55ff6600112233"
   echo 'echo "DOES NOT VERIFY" >&2'
   echo 'exit 1'
 } > "$TMP/apksigner-fail"
-chmod +x "$TMP"/apksigner-ok "$TMP"/apksigner-wrong "$TMP"/apksigner-nodigest "$TMP"/apksigner-fail
+# Passes the --print-certs call, fails any --min-sdk-version verify: the
+# v1-validity leg of the gate must turn a corrupt/forged v1 block into exit 1.
+{
+  echo '#!/usr/bin/env bash'
+  echo 'case "$*" in'
+  echo '  *--min-sdk-version*) echo "DOES NOT VERIFY" >&2; exit 1;;'
+  echo 'esac'
+  echo 'echo "Verifies"'
+  echo "echo \"Signer #1 certificate SHA-256 digest: $STUB_DIGEST\""
+} > "$TMP/apksigner-v1broken"
+chmod +x "$TMP"/apksigner-ok "$TMP"/apksigner-wrong "$TMP"/apksigner-nodigest "$TMP"/apksigner-fail "$TMP"/apksigner-v1broken
 
 expect_exit gate2.cert-unset-exits-2 2 env -u ANDROID_CERT_SHA256 bash "$GATE_SIGN" "$FIX/release-shape.apk"
 env -u ANDROID_CERT_SHA256 bash "$GATE_SIGN" "$FIX/release-shape.apk" > "$TMP/unset.out" 2>&1 || true
@@ -137,6 +147,11 @@ expect_exit gate2.apksigner-missing-exits-2 2 env ANDROID_CERT_SHA256="$STUB_DIG
 expect_exit gate2.v1-entry-missing-exits-1 1 env ANDROID_CERT_SHA256="$STUB_DIGEST" APKSIGNER_BIN="$TMP/apksigner-ok" bash "$GATE_SIGN" "$FIX/v1-missing.apk"
 env ANDROID_CERT_SHA256="$STUB_DIGEST" APKSIGNER_BIN="$TMP/apksigner-ok" bash "$GATE_SIGN" "$FIX/v1-missing.apk" > "$TMP/nov1.out" 2>&1 || true
 expect_true gate2.v1-entry-missing-names-the-reason "clear ::error naming META-INF/CERT.SF" grep -qF 'META-INF/CERT.SF' "$TMP/nov1.out"
+# A present-but-invalid v1 block (validity verify fails) must exit 1 with a
+# reason too — presence alone is not enough for a pre-N device.
+expect_exit gate2.v1-signature-invalid-exits-1 1 env ANDROID_CERT_SHA256="$STUB_DIGEST" APKSIGNER_BIN="$TMP/apksigner-v1broken" bash "$GATE_SIGN" "$FIX/release-shape.apk"
+env ANDROID_CERT_SHA256="$STUB_DIGEST" APKSIGNER_BIN="$TMP/apksigner-v1broken" bash "$GATE_SIGN" "$FIX/release-shape.apk" > "$TMP/v1invalid.out" 2>&1 || true
+expect_true gate2.v1-signature-invalid-names-the-reason "clear ::error naming the v1 verification" grep -qF 'v1 signature that does not verify' "$TMP/v1invalid.out"
 
 # ---------------------------------------------------------------------------
 # apk-log-smoke.sh: masking + control judgement, tested directly (no device)
