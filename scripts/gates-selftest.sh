@@ -130,6 +130,13 @@ expect_exit gate2.digest-extraction-fails-exits-1 1 env ANDROID_CERT_SHA256="$ST
 expect_exit gate2.digest-mismatch-exits-1 1 env ANDROID_CERT_SHA256="$STUB_DIGEST" APKSIGNER_BIN="$TMP/apksigner-wrong" bash "$GATE_SIGN" "$FIX/release-shape.apk"
 expect_exit gate2.cert-match-passes-0 0 env ANDROID_CERT_SHA256="$STUB_DIGEST" APKSIGNER_BIN="$TMP/apksigner-ok" bash "$GATE_SIGN" "$FIX/release-shape.apk"
 expect_exit gate2.apksigner-missing-exits-2 2 env ANDROID_CERT_SHA256="$STUB_DIGEST" APKSIGNER_BIN="$TMP/no-such-apksigner" bash "$GATE_SIGN" "$FIX/release-shape.apk"
+# A v2+-only archive (no META-INF/CERT.SF) clears the stubbed digest checks
+# and must still exit 1 — API 24-27 devices read the certificate through
+# GET_SIGNATURES from META-INF only, so that APK would ship and then read as
+# UNSIGNED on the update path. The failure must name the missing entry.
+expect_exit gate2.v1-entry-missing-exits-1 1 env ANDROID_CERT_SHA256="$STUB_DIGEST" APKSIGNER_BIN="$TMP/apksigner-ok" bash "$GATE_SIGN" "$FIX/v1-missing.apk"
+env ANDROID_CERT_SHA256="$STUB_DIGEST" APKSIGNER_BIN="$TMP/apksigner-ok" bash "$GATE_SIGN" "$FIX/v1-missing.apk" > "$TMP/nov1.out" 2>&1 || true
+expect_true gate2.v1-entry-missing-names-the-reason "clear ::error naming META-INF/CERT.SF" grep -qF 'META-INF/CERT.SF' "$TMP/nov1.out"
 
 # ---------------------------------------------------------------------------
 # apk-log-smoke.sh: masking + control judgement, tested directly (no device)
