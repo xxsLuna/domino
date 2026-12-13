@@ -276,6 +276,11 @@ describe('the marker answer (D8)', () => {
 describe('failure wording maps (D9: codes in, sentences out)', () => {
   it('covers every documented reason code', () => {
     expect(mapFailure(new Error('UNSIGNED'))).toBe(MESSAGES.en['up.failSignature'])
+    // Measured on device (SignatureMismatchTest): the native signer gate
+    // rejects with the raw enum name 'MISMATCH'. Until the two sides agree
+    // on one signer code, that code lands on the generic honest sentence —
+    // pinned here so a rename on either side shows up as a failing test.
+    expect(mapFailure(new Error('MISMATCH'))).toBe(MESSAGES.en['up.failGeneric'])
     expect(mapFailure(new Error('DIGEST_MISMATCH'))).toBe(MESSAGES.en['up.failIntegrity'])
     expect(mapFailure(new Error('PARSE_FAILED'))).toBe(MESSAGES.en['up.failIntegrity'])
     expect(mapFailure(new Error('PACKAGE_MISMATCH'))).toBe(MESSAGES.en['up.failIntegrity'])
