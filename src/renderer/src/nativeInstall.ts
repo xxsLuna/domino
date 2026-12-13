@@ -83,7 +83,9 @@ function newInstallId(): string {
  */
 export function mapFailure(err: unknown): string {
   const code = err instanceof Error ? err.message : String(err)
-  if (code === 'SIGNATURE_MISMATCH' || code === 'UNSIGNED') return t('up.failSignature')
+  if (code === 'SIGNATURE_MISMATCH' || code === 'MISMATCH' || code === 'UNSIGNED') {
+    return t('up.failSignature')
+  }
   if (
     code === 'DIGEST_MISMATCH' ||
     code === 'PARSE_FAILED' ||

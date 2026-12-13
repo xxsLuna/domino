@@ -131,7 +131,9 @@ describe('release lookup (D4)', () => {
   it('a missing digest stops the offer (D4: sha256 required)', async () => {
     stubFetch(release({ digest: undefined }))
     const { plugin } = fakePlugin()
-    await expect(createNativeInstallSource(plugin, CURRENT).check()).rejects.toThrow('DIGEST_MISSING')
+    await expect(createNativeInstallSource(plugin, CURRENT).check()).rejects.toThrow(
+      'DIGEST_MISSING'
+    )
   })
 
   it('a draft or prerelease latest is not news', async () => {
@@ -147,7 +149,9 @@ describe('release lookup (D4)', () => {
     const { plugin } = fakePlugin()
     expect(await createNativeInstallSource(plugin, CURRENT).check()).toBeNull()
     stubFetch({}, false)
-    await expect(createNativeInstallSource(plugin, CURRENT).check()).rejects.toThrow('GitHub API 403')
+    await expect(createNativeInstallSource(plugin, CURRENT).check()).rejects.toThrow(
+      'GitHub API 403'
+    )
   })
 })
 
@@ -194,7 +198,10 @@ describe('the install run', () => {
     const source = createNativeInstallSource(fake.plugin, CURRENT)
     await source.check()
     const events: UpdateProgress[] = []
-    source.install((p) => events.push(p), () => {})
+    source.install(
+      (p) => events.push(p),
+      () => {}
+    )
     await flush()
     fake.emit({ id: 'not-mine', received: 1, total: 2 })
     expect(events.filter((e) => e.phase === 'download')).toHaveLength(0)
@@ -206,7 +213,10 @@ describe('the install run', () => {
     const source = createNativeInstallSource(fake.plugin, CURRENT)
     await source.check()
     const events: UpdateProgress[] = []
-    source.install((p) => events.push(p), () => {})
+    source.install(
+      (p) => events.push(p),
+      () => {}
+    )
     await flush()
     expect(fake.calls).toEqual(['canInstall', 'download'])
     expect(events).toEqual([{ phase: 'cancelled' }])
@@ -220,7 +230,10 @@ describe('the install run', () => {
     })
     const source = createNativeInstallSource(fake.plugin, CURRENT)
     await source.check()
-    source.install(() => {}, () => {})
+    source.install(
+      () => {},
+      () => {}
+    )
     await flush()
     source.cancel?.()
     await flush()
@@ -276,11 +289,12 @@ describe('the marker answer (D8)', () => {
 describe('failure wording maps (D9: codes in, sentences out)', () => {
   it('covers every documented reason code', () => {
     expect(mapFailure(new Error('UNSIGNED'))).toBe(MESSAGES.en['up.failSignature'])
+    expect(mapFailure(new Error('SIGNATURE_MISMATCH'))).toBe(MESSAGES.en['up.failSignature'])
     // Measured on device (SignatureMismatchTest): the native signer gate
-    // rejects with the raw enum name 'MISMATCH'. Until the two sides agree
-    // on one signer code, that code lands on the generic honest sentence —
+    // rejects with the raw enum name 'MISMATCH' (SignerCompare.Verdict.name()),
+    // so that code is a signer refusal and gets the signature sentence —
     // pinned here so a rename on either side shows up as a failing test.
-    expect(mapFailure(new Error('MISMATCH'))).toBe(MESSAGES.en['up.failGeneric'])
+    expect(mapFailure(new Error('MISMATCH'))).toBe(MESSAGES.en['up.failSignature'])
     expect(mapFailure(new Error('DIGEST_MISMATCH'))).toBe(MESSAGES.en['up.failIntegrity'])
     expect(mapFailure(new Error('PARSE_FAILED'))).toBe(MESSAGES.en['up.failIntegrity'])
     expect(mapFailure(new Error('PACKAGE_MISMATCH'))).toBe(MESSAGES.en['up.failIntegrity'])
@@ -294,4 +308,21 @@ describe('failure wording maps (D9: codes in, sentences out)', () => {
     expect(mapFailure(new Error('TOO_BIG'))).toBe(MESSAGES.en['up.failNetwork'])
     expect(mapFailure(new Error('???unknown'))).toBe(MESSAGES.en['up.failGeneric'])
   })
+
+  it('a bare MISMATCH from the signer gate reads as the signature refusal (0.8.2)', () => {
+    // The wire code is the enum name 'MISMATCH', not 'SIGNATURE_MISMATCH';
+    // the user must see the signer sentence, never the generic one. The
+    // mapped key's Korean text is the 서명 sentence, English the signed-
+    // differently one; both spellings of the code reach it.
+    expect(mapFailure(new Error('MISMATCH'))).toBe(MESSAGES.en['up.failSignature'])
+    expect(mapFailure(new Error('MISMATCH'))).not.toBe(MESSAGES.en['up.failGeneric'])
+    expect(MESSAGES.ko['up.failSignature']).toContain('서명')
+  })
+
+  it.each(['UNSIGNED', 'SIGNATURE_MISMATCH'] as const)(
+    'the %s signer mapping is unchanged',
+    (code) => {
+      expect(mapFailure(new Error(code))).toBe(MESSAGES.en['up.failSignature'])
+    }
+  )
 })
