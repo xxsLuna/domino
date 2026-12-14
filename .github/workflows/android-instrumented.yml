@@ -66,10 +66,12 @@ jobs:
           api-level: 34
           arch: x86_64
           target: default
-          script: |
-            set -o pipefail
-            cd android
-            ./gradlew --no-daemon connectedDebugAndroidTest 2>&1 | tee "$RUNNER_TEMP/gradle-connected.log"
+          # One line on purpose: the action runs multi-line scripts as one
+          # separate `sh -c` per line (verified live on the API-34 run), so a
+          # `cd` on its own line would not carry to gradlew and dash has no
+          # pipefail for the tee pipe. One bash invocation keeps the cwd,
+          # fails the step when gradle fails, and still keeps the console log.
+          script: bash -c 'set -o pipefail; cd android && ./gradlew --no-daemon connectedDebugAndroidTest 2>&1 | tee "$RUNNER_TEMP/gradle-connected.log"'
       # Evidence for both outcomes: a green suite's reports prove the run
       # happened, and a red run is only debuggable if its reports survived.
       # The gradle log covers failures before any report is written (compile,
