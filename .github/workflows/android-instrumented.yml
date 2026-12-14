@@ -3,16 +3,22 @@ name: Android instrumented
 # Runs the androidTest suites on an emulator (build.yml's android job only
 # compiles them). Director decision 2026-12-14: never on every PR — a full
 # emulator run costs too much CI time — so it fires on workflow_dispatch and
-# on PRs that touch what the suites actually guard: the Android app, the
-# native install/update path, and the signing gates.
+# on PRs that touch what the suites actually guard: the Android app and the
+# shell config it is synced from, the native install/update path, and the
+# signing gates.
 on:
   workflow_dispatch:
   pull_request:
+    # package.json and package-lock.json are deliberately absent: a dependency
+    # bump runs no instrumented test until the next android/** PR that carries
+    # its rebuilt assets (cost decision, same as "no run on every PR" above).
     paths:
       - 'android/**'
+      - 'capacitor.config.json'
       - 'src/renderer/src/nativeInstall.ts'
       - 'src/renderer/src/nativeInstall.test.ts'
       - 'src/shell-electron/updater.ts'
+      - 'scripts/assert-apk-not-debuggable.sh'
       - 'scripts/assert-apk-signed-by.sh'
       - 'scripts/gates-selftest.sh'
       - '.github/workflows/build.yml'
