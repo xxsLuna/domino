@@ -39,6 +39,10 @@ manual `gh release create` — the pipeline's draft is the release candidate.
 - [ ] the API key is re-entered after that install
 - [ ] a real turn completes
 - [ ] `adb logcat` is token-free — including the WebView console
+- [ ] instrumented 워크플로 성공(또는 수동 AVD XML 근거): a manual run against the
+      release tag (`gh workflow run android-instrumented.yml --ref v<version>`)
+      is green, or a manual AVD run's test-results XML is kept as the evidence
+      (the workflow has no push/tag trigger, so the run is started by hand)
 
 Desktop (the store keeps API keys in the OS keyring, so this is checked on the
 machine, not in CI):

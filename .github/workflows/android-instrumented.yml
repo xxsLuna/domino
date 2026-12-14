@@ -1,0 +1,95 @@
+name: Android instrumented
+
+# Runs the androidTest suites on an emulator (build.yml's android job only
+# compiles them). Director decision 2026-12-14: never on every PR — a full
+# emulator run costs too much CI time — so it fires on workflow_dispatch and
+# on PRs that touch what the suites actually guard: the Android app and the
+# shell config it is synced from, the native install/update path, and the
+# signing gates.
+on:
+  workflow_dispatch:
+  pull_request:
+    # package.json and package-lock.json are deliberately absent: a dependency
+    # bump runs no instrumented test until the next android/** PR that carries
+    # its rebuilt assets (cost decision, same as "no run on every PR" above).
+    paths:
+      - 'android/**'
+      - 'capacitor.config.json'
+      - 'src/renderer/src/nativeInstall.ts'
+      - 'src/renderer/src/nativeInstall.test.ts'
+      - 'src/shell-electron/updater.ts'
+      - 'scripts/assert-apk-not-debuggable.sh'
+      - 'scripts/assert-apk-signed-by.sh'
+      - 'scripts/gates-selftest.sh'
+      - '.github/workflows/build.yml'
+      - '.github/workflows/android-instrumented.yml'
+
+permissions:
+  contents: read
+
+# The emulator job is expensive: a newer push to the same ref cancels the
+# run still under way instead of queueing behind it.
+concurrency:
+  group: instrumented-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  instrumented:
+    runs-on: ubuntu-latest
+    # Image download + boot + the whole suite must fit inside this; if the
+    # job is killed over the line, the always() upload below still gets its
+    # turn before the cancellation lands.
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          # 22, not 20: the Capacitor CLI in android:sync hard-requires
+          # NodeJS >=22.0.0 (verified live: the API-34 PR run died at
+          # android:sync with node 20), same as build.yml's jobs.
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run android:sync
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      # Hosted Linux runners expose /dev/kvm to root:kvm only; without this
+      # the emulator cannot boot and the suite dies at startup.
+      - name: Enable KVM group perms
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      # API 34 default x86_64 image (the runner's own architecture, so KVM
+      # accelerates it). pipefail so a failing gradlew is not masked by tee.
+      - name: Run instrumented tests on the API 34 emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 34
+          arch: x86_64
+          target: default
+          # One line on purpose: the action runs multi-line scripts as one
+          # separate `sh -c` per line (verified live on the API-34 run), so a
+          # `cd` on its own line would not carry to gradlew and dash has no
+          # pipefail for the tee pipe. One bash invocation keeps the cwd,
+          # fails the step when gradle fails, and still keeps the console log.
+          script: bash -c 'set -o pipefail; cd android && ./gradlew --no-daemon connectedDebugAndroidTest 2>&1 | tee "$RUNNER_TEMP/gradle-connected.log"'
+      # Evidence for both outcomes: a green suite's reports prove the run
+      # happened, and a red run is only debuggable if its reports survived.
+      # The gradle log covers failures before any report is written (compile,
+      # install, boot). ignore: a cancelled early step leaves nothing, and
+      # that must not stack a second failure on top.
+      - name: Upload instrumented test reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: instrumented-${{ github.run_id }}
+          path: |
+            android/app/build/reports/androidTests/**
+            android/app/build/outputs/androidTest-results/**
+            ${{ runner.temp }}/gradle-connected.log
+          if-no-files-found: ignore
