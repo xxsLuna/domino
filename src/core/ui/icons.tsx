@@ -14,6 +14,7 @@ import {
   Bell,
   BookOpen,
   Bookmark,
+  BookmarkFill,
   Box,
   Briefcase,
   Bulb,
@@ -202,6 +203,8 @@ const ICONS: Record<string, IconComponent> = {
   preferences: Sliders,
   flag: Flag,
   bookmark: Bookmark,
+  // The drawer's pin toggle: empty bookmark = unpinned, filled = pinned.
+  'bookmark-fill': BookmarkFill,
   rocket: Rocket,
   launch: Rocket,
   'thumbs-up': ThumbsUp,

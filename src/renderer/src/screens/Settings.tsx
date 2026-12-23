@@ -467,7 +467,10 @@ export function Settings({
   return (
     <Modal.Backdrop isOpen onOpenChange={(open) => !open && onClose()} variant="blur">
       <Modal.Container size="md" placement="auto" scroll="inside">
-        <ModalDialog aria-label={t('common.settings')}>
+        {/* .modal__dialog--settings: the header/scroll-body seam treatment —
+            a fixed header band, a hairline and a top fade at the body edge,
+            and a scroll-margin on the fields (styles.css #113). */}
+        <ModalDialog aria-label={t('common.settings')} className="modal__dialog--settings">
           <Modal.CloseTrigger aria-label={t('common.close')} />
           <Modal.Header>
             <Modal.Heading>{t('common.settings')}</Modal.Heading>

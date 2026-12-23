@@ -1,0 +1,125 @@
+# 113 — 설정 시트 헤더/본문 경계 측정 (measure.mjs, Playwright Chromium)
+
+수정 전(`measure.mjs before`, 360×800/1024×768 — seam CSS가 아예 없어 landscape도 동일하게 구분선·mask·scroll-margin 없음) /
+수정 후(`measure.mjs after`, 360×800/800×360/1024×768) 원본 JSON.
+클립 조건: 본문 최상단 행의 절반이 스크롤 경계 위로 잘린 상태(halfCut=true)에서 측정.
+
+## 수정 전 (seam CSS 없음)
+
+```json
+### before @ touch-360x800
+{
+  "scrollTop": 101,
+  "headerBottom": 128,
+  "bodyTop": 136,
+  "clippedRow": {
+    "label": "ProviderChat Completions",
+    "rawTop": 71,
+    "visibleTop": 136,
+    "halfCut": true
+  },
+  "bodyMaskImage": "none",
+  "bodyWebkitMaskImage": "none",
+  "headerBorderBottom": "0px",
+  "headerPaddingBottom": "0px",
+  "keyScrollMarginTop": "0px",
+  "keyField": {
+    "topBeforeFocus": 707,
+    "topAfterFocus": 671,
+    "belowHeaderAfterFocus": true
+  }
+}
+### before @ desktop-1024x768
+{
+  "scrollTop": 83,
+  "headerBottom": 129,
+  "bodyTop": 138,
+  "clippedRow": {
+    "label": "ProviderChat Completions",
+    "rawTop": 81,
+    "visibleTop": 138,
+    "halfCut": true
+  },
+  "bodyMaskImage": "none",
+  "bodyWebkitMaskImage": "none",
+  "headerBorderBottom": "0px",
+  "headerPaddingBottom": "0px",
+  "keyScrollMarginTop": "0px",
+  "keyField": {
+    "topBeforeFocus": 649,
+    "topAfterFocus": 622,
+    "belowHeaderAfterFocus": true
+  }
+}
+```
+
+## 수정 후
+
+```json
+### after @ touch-360x800
+{
+  "scrollTop": 358,
+  "headerBottom": 142,
+  "bodyTop": 150,
+  "clippedRow": {
+    "label": "ProviderChat Completions",
+    "rawTop": 84,
+    "visibleTop": 150,
+    "halfCut": true
+  },
+  "bodyMaskImage": "linear-gradient(rgba(0, 0, 0, 0) 0px, rgb(0, 0, 0) 12px)",
+  "bodyWebkitMaskImage": "linear-gradient(rgba(0, 0, 0, 0) 0px, rgb(0, 0, 0) 12px)",
+  "headerBorderBottom": "1px",
+  "headerPaddingBottom": "12px",
+  "keyScrollMarginTop": "12px",
+  "keyField": {
+    "topBeforeFocus": 721,
+    "topAfterFocus": 416,
+    "belowHeaderAfterFocus": true
+  }
+}
+### after @ landscape-800x360
+{
+  "scrollTop": 533,
+  "headerBottom": 133,
+  "bodyTop": 142,
+  "clippedRow": {
+    "label": "ProviderChat Completions",
+    "rawTop": 86,
+    "visibleTop": 142,
+    "halfCut": true
+  },
+  "bodyMaskImage": "linear-gradient(rgba(0, 0, 0, 0) 0px, rgb(0, 0, 0) 12px, rgb(0, 0, 0) calc(100% - 24px), rgba(0, 0, 0, 0))",
+  "bodyWebkitMaskImage": "linear-gradient(rgba(0, 0, 0, 0) 0px, rgb(0, 0, 0) 12px, rgb(0, 0, 0) calc(100% - 24px), rgba(0, 0, 0, 0))",
+  "headerBorderBottom": "1px",
+  "headerPaddingBottom": "6px",
+  "keyScrollMarginTop": "12px",
+  "keyField": {
+    "topBeforeFocus": 671,
+    "topAfterFocus": 177,
+    "belowHeaderAfterFocus": true
+  }
+}
+### after @ desktop-1024x768
+{
+  "scrollTop": 316,
+  "headerBottom": 143,
+  "bodyTop": 151,
+  "clippedRow": {
+    "label": "ProviderChat Completions",
+    "rawTop": 95,
+    "visibleTop": 151,
+    "halfCut": true
+  },
+  "bodyMaskImage": "linear-gradient(rgba(0, 0, 0, 0) 0px, rgb(0, 0, 0) 12px)",
+  "bodyWebkitMaskImage": "linear-gradient(rgba(0, 0, 0, 0) 0px, rgb(0, 0, 0) 12px)",
+  "headerBorderBottom": "1px",
+  "headerPaddingBottom": "12px",
+  "keyScrollMarginTop": "12px",
+  "keyField": {
+    "topBeforeFocus": 663,
+    "topAfterFocus": 392,
+    "belowHeaderAfterFocus": true
+  }
+}
+```

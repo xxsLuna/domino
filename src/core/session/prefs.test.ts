@@ -1,14 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import type { LLMConfig } from '../llm/types'
 import {
+  clearSessionVars,
   defaultLlmConfig,
+  historyPinsKey,
   loadDominoLlmConfig,
+  loadHistoryPins,
   loadLlmConfig,
   loadSessionVars,
+  MAX_HISTORY_PINS,
   saveDominoLlmConfig,
+  saveHistoryPins,
   saveLlmConfig,
   saveSessionVars,
-  clearSessionVars,
   type KeyValueStorage
 } from './prefs'
 
@@ -116,5 +120,57 @@ describe('session vars', () => {
     expect(await loadSessionVars(s, 'app')).toEqual({})
     await clearSessionVars(s, 'app')
     expect(s.data.has('domino:sessionvars:app')).toBe(false)
+  })
+})
+
+describe('history pins', () => {
+  it('reads "nothing pinned" from an empty or broken store', async () => {
+    const s = memory()
+    expect(await loadHistoryPins(s, 'app', false)).toEqual([])
+    s.data.set(historyPinsKey('app', false), '{oops')
+    expect(await loadHistoryPins(s, 'app', false)).toEqual([])
+    s.data.set(historyPinsKey('app', false), '{"0":1}')
+    expect(await loadHistoryPins(s, 'app', false)).toEqual([])
+  })
+
+  it('round-trips and survives a restart (fresh reader over the same store)', async () => {
+    const s = memory()
+    await saveHistoryPins(s, 'app', true, [120, 60, 90])
+    // A restart: the app re-opens the storage and reads the pins back.
+    const reopened: KeyValueStorage = {
+      get: (k) => s.get(k),
+      set: (k, v) => s.set(k, v),
+      remove: (k) => s.remove(k)
+    }
+    expect(await loadHistoryPins(reopened, 'app', true)).toEqual([60, 90, 120])
+  })
+
+  it('keeps the auth partitions apart, exactly like the history stack', async () => {
+    const s = memory()
+    await saveHistoryPins(s, 'app', true, [7])
+    expect(await loadHistoryPins(s, 'app', false)).toEqual([])
+    expect(await loadHistoryPins(s, 'other', true)).toEqual([])
+  })
+
+  it('leaves no key behind once the last pin is gone', async () => {
+    const s = memory()
+    await saveHistoryPins(s, 'app', false, [5])
+    expect(s.data.has(historyPinsKey('app', false))).toBe(true)
+    await saveHistoryPins(s, 'app', false, [])
+    expect(s.data.has(historyPinsKey('app', false))).toBe(false)
+  })
+
+  it('dedupes, drops junk and caps the set by dropping the oldest pins', async () => {
+    const s = memory()
+    const many = Array.from({ length: MAX_HISTORY_PINS + 5 }, (_, i) => i + 1)
+    await saveHistoryPins(s, 'app', false, [...many, ...many, 3.5, Number.NaN, 'x' as unknown as number])
+    const pins = await loadHistoryPins(s, 'app', false)
+    expect(pins).toEqual(many.slice(-MAX_HISTORY_PINS))
+  })
+
+  it('tolerates a hand-edited list with junk items', async () => {
+    const s = memory()
+    s.data.set(historyPinsKey('app', true), JSON.stringify([1, 'two', null, 2.5, 3]))
+    expect(await loadHistoryPins(s, 'app', true)).toEqual([1, 3])
   })
 })

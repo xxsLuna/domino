@@ -75,7 +75,8 @@ const KEYS = {
   sessionVars: (id: string) => `domino:sessionvars:${id}`,
   welcomeHint: 'domino:welcome-hint',
   tokenWarn: 'domino:token-warn',
-  dominoLlm: (id: string) => `domino:llm-config:${id}`
+  dominoLlm: (id: string) => `domino:llm-config:${id}`,
+  historyPins: (id: string, auth: string) => `domino:history-pins:${id}::auth:${auth}`
 } as const
 
 export function defaultLlmConfig(): LLMConfig {
@@ -171,6 +172,66 @@ export async function pushRecent(
 
 export async function clearToken(storage: KeyValueStorage, dominoId: string): Promise<void> {
   await storage.remove(KEYS.token(dominoId))
+}
+
+/**
+ * Pinned history rows, kept per domino AND per auth state — partitioned
+ * exactly like the history stack itself (historyKey()), because a pin points
+ * at a moment that only exists in that partition's stack.
+ */
+export function historyPinsKey(dominoId: string, loggedIn: boolean): string {
+  return KEYS.historyPins(dominoId, loggedIn ? 'true' : 'false')
+}
+
+/** Rows one domino may pin; beyond this the oldest pin falls off on the next save. */
+export const MAX_HISTORY_PINS = 20
+
+/**
+ * The pinned moments' `at` timestamps (the identity a persisted moment keeps
+ * across restarts). Anything unreadable reads as "nothing pinned" — a broken
+ * pins key must never take the drawer down with it.
+ */
+export async function loadHistoryPins(
+  storage: KeyValueStorage,
+  dominoId: string,
+  loggedIn: boolean
+): Promise<number[]> {
+  let raw: string | null
+  try {
+    raw = await storage.get(historyPinsKey(dominoId, loggedIn))
+  } catch {
+    return []
+  }
+  if (!raw) return []
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .filter((x): x is number => typeof x === 'number' && Number.isInteger(x))
+      .slice(-MAX_HISTORY_PINS)
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Store the pinned set (deduped, ascending, capped). An empty set removes the
+ * key instead of writing `[]`, so a domino with no pins leaves no trace.
+ */
+export async function saveHistoryPins(
+  storage: KeyValueStorage,
+  dominoId: string,
+  loggedIn: boolean,
+  pins: number[]
+): Promise<void> {
+  const key = historyPinsKey(dominoId, loggedIn)
+  const clean = [...new Set(pins.filter((x) => Number.isInteger(x)))].sort((a, b) => a - b)
+  if (clean.length === 0) {
+    await storage.remove(key)
+    return
+  }
+  // Ascending, so the tail is the newest — the overflow drops old pins.
+  await storage.set(key, JSON.stringify(clean.slice(-MAX_HISTORY_PINS)))
 }
 
 export async function getToken(storage: KeyValueStorage, dominoId: string): Promise<string | null> {

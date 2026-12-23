@@ -71,4 +71,68 @@ test.describe('screen history drawer', () => {
     // The moment we jumped to before the reload is still the current one.
     await expect(restoredRows.first()).toHaveAttribute('aria-current', 'true')
   })
+
+  test('search filters the rows and pins hold their top slot across a restart', async ({
+    page,
+    request
+  }) => {
+    await seedMockLlm(page)
+    await openExample(page)
+    await login(page)
+    await submitEdit(page, request, 'tweak the dashboard wording')
+
+    await page.getByRole('button', { name: '화면 히스토리' }).click()
+    const panel = page.locator('.history-panel.is-open')
+    await expect(panel).toBeVisible()
+    const rows = panel.locator('.history-item')
+    await expect(rows).toHaveCount(2)
+
+    // The search box filters locally: the edit row answers to its request
+    // text, and only that row is left on screen.
+    const search = panel.getByLabel('히스토리 검색')
+    await search.fill('tweak')
+    await expect(rows).toHaveCount(1)
+    await expect(rows.first().locator('.history-note')).toContainText('tweak')
+    // Case-insensitive over the title; Korean partials ride the same path.
+    await search.fill('DASHBOARD')
+    await expect(rows).toHaveCount(2)
+    // A miss says so instead of showing a silently empty list.
+    await search.fill('zzz')
+    await expect(rows).toHaveCount(0)
+    await expect(panel.getByText('일치하는 화면이 없습니다')).toBeVisible()
+    // Escape in the box clears the filter; the drawer itself stays up.
+    await page.keyboard.press('Escape')
+    await expect(search).toHaveValue('')
+    await expect(rows).toHaveCount(2)
+
+    // Pin the older (start) row: it floats to the top at once — the current
+    // marker stays on the edit row, which drops to second.
+    await panel.locator('.history-row').last().locator('.history-pin').click()
+    const firstRow = panel.locator('.history-row').first()
+    await expect(firstRow.locator('.history-badge')).toHaveAttribute('data-kind', 'start')
+    await expect(firstRow.locator('.history-pin')).toHaveAttribute('aria-pressed', 'true')
+    await expect(rows.nth(1)).toHaveAttribute('aria-current', 'true')
+
+    // Close and reopen: the pins come back from storage, the order holds.
+    await page.keyboard.press('Escape')
+    await page.getByRole('button', { name: '화면 히스토리' }).click()
+    await expect(
+      panel.locator('.history-row').first().locator('.history-badge')
+    ).toHaveAttribute('data-kind', 'start')
+
+    // …and across a real restart: the reopened app restores the stack AND
+    // the pinned set from device-local prefs.
+    await page.reload()
+    await page.getByLabel('domino URL').fill('http://localhost:8790/app.domino')
+    await page.getByRole('button', { name: '열기' }).click()
+    await dismissConsent(page)
+    await expect(page.getByRole('button', { name: '화면 히스토리' })).toBeVisible({ timeout: 20_000 })
+    await page.getByRole('button', { name: '화면 히스토리' }).click()
+    const reopened = page.locator('.history-panel.is-open')
+    const firstRestored = reopened.locator('.history-row').first()
+    await expect(firstRestored.locator('.history-badge')).toHaveAttribute('data-kind', 'start', {
+      timeout: 20_000
+    })
+    await expect(firstRestored.locator('.history-pin')).toHaveAttribute('aria-pressed', 'true')
+  })
 })

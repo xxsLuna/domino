@@ -235,6 +235,74 @@
   scrollbar-width: auto;
   scrollbar-color: auto;
 }
+/* #113 — the settings header/scroll-body seam. The body IS the scroll
+   container and the header never scrolls, but on the S20 WebView the row
+   half-clipped at the seam sat flush against the heading with no boundary
+   and read as the header's own text. So the header is a fixed band (it must
+   never shrink for the body) closed by a hairline, and the body fades its
+   first 12px (both mask prefixes: a WebView before Chrome 120 knows only
+   -webkit-mask-image) so scrolled content dissolves AT the line instead of
+   appearing to cross it. Fields carry the same scroll-margin so focus and
+   anchor scrolls, IME state included, stop below the line, never under it —
+   a separate scroll container cannot hide a field behind the header, so the
+   seam, not a full header height, is what a field can lose to a scroll.
+   The rules sit at the same rank as the short-viewport mirrors above and
+   stack the fades there: the data-vp-short mirrors would otherwise wipe the
+   seam on a normal-height phone, and a low window keeps its bottom fade too. */
+.modal__dialog--settings .modal__header,
+.modal__dialog--settings .modal__footer {
+  flex: none;
+}
+/* (the false-mirror selector so the data-vp-short reset above, which zeroes
+   the header padding on a normal-height phone, does not silently erase the
+   seam's breathing room) */
+.modal__dialog--settings .modal__header,
+:root[data-vp-short='false'] .modal__dialog--settings .modal__header {
+  border-bottom: 1px solid var(--separator);
+  padding-bottom: 12px;
+}
+.modal__dialog--settings .modal__body,
+:root[data-vp-short='false'] .modal__dialog--settings .modal__body {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, black 12px);
+  mask-image: linear-gradient(to bottom, transparent 0, black 12px);
+}
+@media (max-height: 480px) {
+  .modal__dialog--settings .modal__body {
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      transparent 0,
+      black 12px,
+      black calc(100% - 24px),
+      transparent
+    );
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0,
+      black 12px,
+      black calc(100% - 24px),
+      transparent
+    );
+  }
+}
+:root[data-vp-short='true'] .modal__dialog--settings .modal__body {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    black 12px,
+    black calc(100% - 24px),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    black 12px,
+    black calc(100% - 24px),
+    transparent
+  );
+}
+.modal__dialog--settings .modal__body :is(input, textarea, .select__trigger, .switch__control) {
+  scroll-margin-top: 12px;
+}
 
 /* Edge to edge: the app paints behind the status bar; content starts below it. */
 .app {
@@ -1049,6 +1117,60 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 11px;
+  color: var(--muted);
+}
+
+/* Drawer search box: filters the visible rows locally (label + edit note),
+   case-insensitive, Korean partials included. Below the head so the close
+   button stays the drawer's first tab stop. */
+.history-search {
+  padding: 8px 8px 0;
+}
+.history-search-input {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--separator);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-size: 13px;
+}
+.history-search-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+/* One row = the whole-row restore button plus the pin toggle riding at its
+   right edge (a button cannot nest a button, so the pin is a sibling). */
+.history-row {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+}
+.history-row .history-item {
+  flex: 1;
+  min-width: 0;
+}
+.history-pin {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.history-pin[aria-pressed='true'] {
+  color: var(--accent);
+}
+/* A filter with no matches says so — an empty list alone reads as a bug. */
+.history-empty {
+  padding: 16px 10px;
+  text-align: center;
+  font-size: 12px;
   color: var(--muted);
 }
 
