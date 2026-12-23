@@ -16,7 +16,9 @@ vi.mock('./platform', () => {
 })
 vi.mock('./i18n', () => ({ t: (key: string) => key }))
 
-const { DominoLoadError, loadAndParse, parseLoaded } = await import('./loadDomino')
+const { DominoLoadError, UnopenableDominoError, loadAndParse, parseLoaded } = await import(
+  './loadDomino'
+)
 // The class arrives via dynamic import (a value binding), so the type is
 // re-derived from the module for the error-shape assertions below.
 type DominoLoadErr = import('./loadDomino').DominoLoadError
@@ -125,5 +127,29 @@ describe('loadDomino [api] base_url fence', () => {
     // The per-line findings (parser wording) are the collapsible second line.
     expect(e.detail).toBe('load.parseFail')
     expect(e.diagnostics.length).toBeGreaterThan(0)
+  })
+})
+
+describe('unopenable classification (issue #33)', () => {
+  it('a file whose body has no screens is unopenable — the dialog case', async () => {
+    await expect(loadAndParse({ type: 'text', text: '[api]\n' })).rejects.toBeInstanceOf(
+      UnopenableDominoError
+    )
+  })
+
+  it('a refused backend fence is NOT unopenable: the banner says why', async () => {
+    const file = [
+      '[meta]',
+      'name = Box',
+      'home = main',
+      '[api]',
+      'base_url = https://crm.internal',
+      'allow = /x',
+      '[data]',
+      'x = GET /x'
+    ].join('\n')
+    const err = await loadAndParse({ type: 'text', text: file }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(DominoLoadError)
+    expect(err).not.toBeInstanceOf(UnopenableDominoError)
   })
 })

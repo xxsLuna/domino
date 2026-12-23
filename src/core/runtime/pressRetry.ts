@@ -28,6 +28,14 @@ export interface PressRetryPolicy {
   delayMs: number
   /** Await the backoff (injected so tests run instantly). */
   wait: (ms: number) => Promise<void>
+  /**
+   * Fires right BEFORE the backoff wait starts, once a retry is certain to be
+   * considered: the caller keeps the live-turn status mounted through the
+   * wait ("retrying (n/max)"), so the gap between the two attempts never
+   * looks like a dead press. A wait the lane guard then abandons is answered
+   * by the caller's own clear (a newer turn owns the screen by then).
+   */
+  onRetryWait?: () => void
   /** Fires right before the automatic retry runs (counter + status hook). */
   onRetry: () => void
   /**
@@ -47,6 +55,7 @@ export interface PressRetryPolicy {
 export async function runPressWithRetry(policy: PressRetryPolicy): Promise<PressAttemptOutcome> {
   const first = await policy.attempt(false)
   if (first !== 'failed' || policy.allowRetry === false || policy.laneTaken()) return first
+  policy.onRetryWait?.()
   await policy.wait(policy.delayMs)
   if (policy.laneTaken()) return first
   policy.onRetry()
