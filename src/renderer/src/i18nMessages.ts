@@ -122,6 +122,8 @@ const ko = {
   'up.updateRow': '업데이트',
   'up.checkFailed': '업데이트 확인 실패',
   'up.checkNow': '업데이트 확인',
+  'up.webReady': '새 버전이 있습니다',
+  'up.webReload': '새로고침',
   'up.checking': '확인 중…',
   'up.latest': '최신 버전을 사용 중입니다',
 
@@ -571,6 +573,8 @@ const en: Record<MessageKey, string> = {
   'up.updateRow': 'Update',
   'up.checkFailed': 'Update check failed',
   'up.checkNow': 'Check for updates',
+  'up.webReady': 'A new version is ready',
+  'up.webReload': 'Reload',
   'up.checking': 'Checking…',
   'up.latest': 'You are on the newest version',
 
@@ -1014,6 +1018,8 @@ const zh: Record<MessageKey, string> = {
   'up.updateRow': '更新',
   'up.checkFailed': '更新检查失败',
   'up.checkNow': '检查更新',
+  'up.webReady': '有新版本可用',
+  'up.webReload': '重新加载',
   'up.checking': '检查中…',
   'up.latest': '已是最新版本',
 
@@ -1445,6 +1451,8 @@ const ja: Record<MessageKey, string> = {
   'up.updateRow': 'アップデート',
   'up.checkFailed': '更新の確認に失敗しました',
   'up.checkNow': '更新を確認',
+  'up.webReady': '新しいバージョンがあります',
+  'up.webReload': '再読み込み',
   'up.checking': '確認中…',
   'up.latest': '最新のバージョンです',
 
@@ -1889,6 +1897,8 @@ const ru: Record<MessageKey, string> = {
   'up.updateRow': 'Обновление',
   'up.checkFailed': 'Не удалось проверить обновления',
   'up.checkNow': 'Проверить обновления',
+  'up.webReady': 'Доступна новая версия',
+  'up.webReload': 'Перезагрузить',
   'up.checking': 'Проверка…',
   'up.latest': 'У вас последняя версия',
 
