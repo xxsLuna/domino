@@ -372,6 +372,14 @@ const ko = {
   'rt.share': '링크 복사',
   'rt.shareDone': '공유 링크를 복사했습니다 — 붙여넣기로 열 수 있습니다.',
   'rt.shareFail': '링크를 만들지 못했습니다',
+  'rt.shareFallbackTitle': '링크로 담기엔 너무 큽니다',
+  'rt.shareFallbackBody':
+    '링크가 {size}자 — 한도 {max}자를 넘어서 링크를 만들지 않았습니다. 대신 아래 방법을 고르세요.',
+  'rt.shareDefTitle': '정의만 공유',
+  'rt.shareDefDesc': '빌드된 화면([screens])을 뺀 정의만 링크로 복사합니다.',
+  'rt.shareDefTooBig': '정의를 잘라도 링크가 {max}자 한도를 넘습니다 — 파일로 저장하세요.',
+  'rt.shareSaveTitle': '파일로 저장',
+  'rt.shareSaveDesc': '지금 그대로 .domino 파일로 저장합니다 (내보내기와 같은 경로).',
   'rt.staleFallback': '이전에 만들어둔 화면을 그대로 보여 주고 있습니다.',
   'rt.editKeptData':
     '수정 결과가 {keys} 데이터를 이 화면에서 없애 버려서 적용하지 않았습니다 — 화면은 그대로입니다. "목록은 유지하고 스타일만 바꿔줘"처럼 다시 요청해 보세요.',
@@ -809,6 +817,15 @@ const en: Record<MessageKey, string> = {
   'rt.share': 'Copy link',
   'rt.shareDone': 'Share link copied — paste it to open.',
   'rt.shareFail': 'Could not build the link',
+  'rt.shareFallbackTitle': 'This link would be too long',
+  'rt.shareFallbackBody':
+    'The link would be {size} characters — past the {max}-character limit, so no link was built. Pick one of these instead.',
+  'rt.shareDefTitle': 'Share the definition only',
+  'rt.shareDefDesc': 'Copy a link with the built screens ([screens]) stripped out.',
+  'rt.shareDefTooBig':
+    'Even stripped, the definition link crosses the {max}-character limit — save it as a file.',
+  'rt.shareSaveTitle': 'Save as file',
+  'rt.shareSaveDesc': 'Write the file as it stands, through the same export path.',
   'rt.staleFallback': 'Showing the last successfully built screen.',
   'rt.editKeptData':
     'That edit would have taken {keys} off this screen, so it was not applied — the screen is unchanged. Ask again as "keep the list, change only the styling".',
@@ -1229,6 +1246,14 @@ const zh: Record<MessageKey, string> = {
   'rt.share': '复制链接',
   'rt.shareDone': '已复制分享链接 — 粘贴即可打开。',
   'rt.shareFail': '无法生成链接',
+  'rt.shareFallbackTitle': '链接会太长',
+  'rt.shareFallbackBody':
+    '链接共 {size} 个字符 — 超过 {max} 上限，未生成链接。请选择以下方式。',
+  'rt.shareDefTitle': '仅分享定义',
+  'rt.shareDefDesc': '复制去掉已构建画面（[screens]）的定义链接。',
+  'rt.shareDefTooBig': '即使去掉画面，链接仍超过 {max} 字符上限 — 请保存为文件。',
+  'rt.shareSaveTitle': '保存为文件',
+  'rt.shareSaveDesc': '按现状写入 .domino 文件（与导出相同的路径）。',
   'rt.staleFallback': '正在显示上次成功生成的画面。',
   'rt.editKeptData':
     '该修改会把 {keys} 数据从此画面删除，因此未应用 — 画面保持不变。请再次提出时说明“保留列表，只改样式”。',
@@ -1653,6 +1678,14 @@ const ja: Record<MessageKey, string> = {
   'rt.share': 'リンクをコピー',
   'rt.shareDone': '共有リンクをコピーしました — 貼り付けて開けます。',
   'rt.shareFail': 'リンクを作成できませんでした',
+  'rt.shareFallbackTitle': 'リンクには長すぎます',
+  'rt.shareFallbackBody':
+    'リンクは{size}文字 — 上限{max}文字を超えるため、リンクは作ませんでした。代わりに下を選んでください。',
+  'rt.shareDefTitle': '定義だけを共有',
+  'rt.shareDefDesc': 'ビルド済み画面（[screens]）を除いた定義のリンクをコピーします。',
+  'rt.shareDefTooBig': '画面を除いてもリンクは上限{max}文字を超えます — ファイルに保存してください。',
+  'rt.shareSaveTitle': 'ファイルに保存',
+  'rt.shareSaveDesc': '現在のまま .domino ファイルに保存します（書き出しと同じ経路）。',
   'rt.staleFallback': '前回生成した画面をそのまま表示しています。',
   'rt.editKeptData':
     'その修正はこの画面の {keys} データを消してしまうため適用しませんでした — 画面はそのままです。「リストは維持してスタイルだけ変えて」のように再度依頼してください。',
@@ -2088,6 +2121,15 @@ const ru: Record<MessageKey, string> = {
   'rt.share': 'Скопировать ссылку',
   'rt.shareDone': 'Ссылка скопирована — вставьте, чтобы открыть.',
   'rt.shareFail': 'Не удалось создать ссылку',
+  'rt.shareFallbackTitle': 'Ссылка получилась бы слишком длинной',
+  'rt.shareFallbackBody':
+    'Ссылка вышла бы в {size} символов — за пределом в {max}, поэтому ссылка не создана. Выберите одно из ниже.',
+  'rt.shareDefTitle': 'Поделиться только определением',
+  'rt.shareDefDesc': 'Скопировать ссылку без встроенных экранов ([screens]).',
+  'rt.shareDefTooBig':
+    'Даже без экранов ссылка превышает предел в {max} символов — сохраните файл.',
+  'rt.shareSaveTitle': 'Сохранить в файл',
+  'rt.shareSaveDesc': 'Записать .domino как есть — тем же путём экспорта.',
   'rt.staleFallback': 'Показываем последний успешно созданный экран.',
   'rt.editKeptData':
     'Правка удалила бы {keys} с этого экрана, поэтому она не применена — экран остался прежним. Повторите запрос так: «сохрани список, измени только стиль».',

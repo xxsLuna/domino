@@ -11,6 +11,11 @@
   chunk sizes, flush positions and key order, not a hand-built shape.
 - `local-app.domino` — a small app file for the open-consent spec (a local
   file picked through the file input must open with no confirmation).
+- `big-export.domino` — a generated fixture (~88.9 KB): a real definition
+  with a built-app `[screens]` embed, the shape whose inline share link
+  (~165 KB) crosses the sender's `MAX_SHARE_LINK_CHARS` guard (#115). The
+  share spec opens it and asserts the fallback dialog; regenerate with
+  `npx vite-node scripts/make-big-export-fixture.ts` (byte-stable).
 - `POST /mock-sparse` in `samples/mock-server.mjs` keeps its role as the
   interactive EMULATION (burst count, gap and padding are knobs for the
   browser scenarios). It is not evidence of the real stream — the captured

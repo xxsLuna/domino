@@ -233,6 +233,7 @@ import { AlertDialogModal, ModalDialog } from '../dialogModal'
 import { useBackHandler } from '../backStack'
 import { dominoSaveFailureMessage, saveDominoFile } from '../exportDomino'
 import { buildAppExport } from '../exportEmbed'
+import { buildDefinitionShareLink, buildShareLink, type ShareFallback } from '../shareLink'
 import { flushStorage, getStorage, onAppHidden, onQuitFlush, onStorageError } from '../platform'
 import { PageGraphDialog } from './PageGraphDialog'
 import { activeLang, LANG_ENGLISH, LANG_NATIVE, t, type Lang } from '../i18n'
@@ -528,6 +529,8 @@ export function Runtime({
   const [rebuildOpen, setRebuildOpen] = useState(false)
   /** Export chooser: definition only, or definition + built pages ([screens]). */
   const [exportOpen, setExportOpen] = useState(false)
+  /** The share guard refused the link: the size, the line, and the ways out. */
+  const [shareFallback, setShareFallback] = useState<ShareFallback | null>(null)
   /** Right-side screen-history drawer (collapsed by default). */
   const [historyOpen, setHistoryOpen] = useState(false)
   /** The drawer as a dialog: its title node, its own element, and the control
@@ -4769,7 +4772,10 @@ export function Runtime({
   /**
    * Copy a shareable inline link (domino://<name>?c=<payload>): the receiver
    * pastes it into the URL box — or a native shell opens it as a deep link —
-   * and the whole definition runs with no upload step.
+   * and the whole definition runs with no upload step. The link is guarded
+   * (see shareLink.ts): a file whose inline link would outgrow what messengers
+   * and mail survive gets NO link at all — never a silently truncated one —
+   * and the chooser below offers the smaller shapes of the same file instead.
    */
   const shareLink = useCallback((): void => {
     void (async () => {
@@ -4778,8 +4784,17 @@ export function Runtime({
           loaded.text ??
           (await getCachedText(storage, loaded.source)) ??
           (await loadDominoText(loaded.source))
-        const link = `domino://${encodeURIComponent(loaded.name || 'app')}?c=${encodeURIComponent(text)}`
-        await navigator.clipboard.writeText(link)
+        const built = buildShareLink(loaded.name, text)
+        if (!built.ok) {
+          const def = buildDefinitionShareLink(loaded.name, text)
+          setShareFallback({
+            linkChars: built.linkChars,
+            maxChars: built.maxChars,
+            defLink: def.ok ? def.link : null
+          })
+          return
+        }
+        await navigator.clipboard.writeText(built.link)
         armResultToast({ kind: 'notice', text: t('rt.shareDone'), target: null }, 5_000)
       } catch (err) {
         // The clipboard's refusal (a permission error, usually) is technical
@@ -4788,6 +4803,21 @@ export function Runtime({
       }
     })()
   }, [armResultToast, loaded, storage])
+
+  /** Fallback (a): copy the embed-stripped definition link and confirm like the normal path. */
+  const shareFallbackCopyDef = useCallback((): void => {
+    const defLink = shareFallback?.defLink
+    if (!defLink) return
+    void (async () => {
+      try {
+        await navigator.clipboard.writeText(defLink)
+        setShareFallback(null)
+        armResultToast({ kind: 'notice', text: t('rt.shareDone'), target: null }, 5_000)
+      } catch (err) {
+        setError({ message: t('rt.shareFail'), detail: String((err as Error).message ?? err) })
+      }
+    })()
+  }, [armResultToast, shareFallback])
 
   /**
    * Export: the definition alone, or the definition WITH the built app
@@ -5137,6 +5167,7 @@ export function Runtime({
   useBackHandler(barMenuOpen, () => setBarMenuOpen(false))
   useBackHandler(rebuildOpen, () => setRebuildOpen(false))
   useBackHandler(exportOpen, () => setExportOpen(false))
+  useBackHandler(shareFallback !== null, () => setShareFallback(null))
   useBackHandler(graphOpen, () => setGraphOpen(false))
   useBackHandler(paletteOpen, () => setPaletteOpen(false))
   useBackHandler(diagOpen, () => setDiagOpen(false))
@@ -5776,6 +5807,64 @@ export function Runtime({
                 <span>{t('rt.exportAppDesc', { n: currentSpec?.pages.length ?? 0 })}</span>
               </button>
             </Modal.Body>
+          </ModalDialog>
+        </Modal.Container>
+      </Modal.Backdrop>
+
+      {/* The share guard refused the link: what it would have weighed, the
+          line it crossed, and the two ways out — the embed-stripped
+          definition as a link, or the file through the export path. No
+          option ever hands over a cut link. */}
+      <Modal.Backdrop
+        isOpen={shareFallback !== null}
+        onOpenChange={(o) => {
+          if (!o) setShareFallback(null)
+        }}
+        variant="blur"
+      >
+        <Modal.Container size="sm" placement="center">
+          <ModalDialog aria-label={t('rt.shareFallbackTitle')}>
+            <Modal.CloseTrigger aria-label={t('common.close')} />
+            <Modal.Header>
+              <Modal.Heading>{t('rt.shareFallbackTitle')}</Modal.Heading>
+              {shareFallback ? (
+                <p className="text-sm text-muted">
+                  {t('rt.shareFallbackBody', {
+                    size: shareFallback.linkChars,
+                    max: shareFallback.maxChars
+                  })}
+                </p>
+              ) : null}
+            </Modal.Header>
+            {shareFallback ? (
+              <Modal.Body className="flex flex-col gap-2">
+                {shareFallback.defLink ? (
+                  <button
+                    type="button"
+                    className="export-option"
+                    onClick={() => shareFallbackCopyDef()}
+                  >
+                    <strong>{t('rt.shareDefTitle')}</strong>
+                    <span>{t('rt.shareDefDesc')}</span>
+                  </button>
+                ) : (
+                  <p className="text-sm text-warning">
+                    {t('rt.shareDefTooBig', { max: shareFallback.maxChars })}
+                  </p>
+                )}
+                <button
+                  type="button"
+                  className="export-option"
+                  onClick={() => {
+                    setShareFallback(null)
+                    runExport(false)
+                  }}
+                >
+                  <strong>{t('rt.shareSaveTitle')}</strong>
+                  <span>{t('rt.shareSaveDesc')}</span>
+                </button>
+              </Modal.Body>
+            ) : null}
           </ModalDialog>
         </Modal.Container>
       </Modal.Backdrop>
