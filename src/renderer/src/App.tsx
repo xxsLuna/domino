@@ -24,6 +24,7 @@ import {
   syncSystemBars
 } from './platform'
 import { CannotOpenDialog } from './cannotOpenDialog'
+import { sweepExports } from './nativeExport'
 import { OpenConsentGate } from './openConsentUi'
 import { useFileDrop } from './useFileDrop'
 import { useSystemTheme } from './useSystemTheme'
@@ -95,6 +96,16 @@ export function App(): React.JSX.Element {
     void consumeWebKeyMigrationNotice().then((seen) => {
       if (seen) setKeyMigrated(true)
     })
+  }, [])
+
+  // Android (#118-A): sweep leftover plaintext exports on boot. A share that
+  // died before its own cleanup left a .domino sitting in filesDir/exports/;
+  // every start now trims the pile to its single newest file (symlinks go
+  // unconditionally). Fire-and-forget: a sweep that cannot run today runs
+  // again next boot, and it never throws.
+  useEffect(() => {
+    if (!isNativeMobile()) return
+    void sweepExports().catch(() => undefined)
   }, [])
 
   // A vault wipe (idle timeout or the Settings button) drops the in-memory
