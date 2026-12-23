@@ -1,10 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The complete exposure surface (design D3/D3-a, spec 17b): filesDir/
-     updates/ — the download-and-handoff directory for release APKs — and
-     nothing else. One entry on purpose: the old catch-all path="." entries
-     (external- and cache-path, used by no runtime code) are deleted, so a
-     marker file or any future stray file can never be opened by another
-     app. The only URI this app ever shares is the install handoff's. -->
+<!-- The complete exposure surface (design D3/D3-a, spec 17b; the exports
+     entry is #112's fix): two files-path entries, each naming one app-private
+     subdirectory of filesDir — updates/ for the download-and-handoff of
+     release APKs, exports/ for .domino files the share sheet must read — and
+     nothing else. Two entries on purpose: the old catch-all path="." entries
+     (external- and cache-path, used by no runtime code) stay deleted, so a
+     marker file or any future stray file can never be opened by another app.
+     No external-files-path: the 0.8.1 regression proved the share path needs
+     a root here, and the answer is a filesDir/exports/ entry, never the wider
+     external roots. The URIs this app ever shares are the install handoff's
+     and an export's. -->
 <paths>
     <files-path name="updates" path="updates/" />
+    <files-path name="exports" path="exports/" />
 </paths>

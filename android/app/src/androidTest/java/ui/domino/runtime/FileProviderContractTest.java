@@ -12,6 +12,7 @@ import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
 import android.net.Uri;
 
+import androidx.core.content.FileProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
@@ -28,8 +29,9 @@ import java.nio.charset.StandardCharsets;
 
 /**
  * The FileProvider contract (design D3/D3-a; spec negatives 14, 15a, 15b,
- * 15c, 16a, 17a) against the REAL provider of this app. One standard
- * androidx FileProvider, one exposed path, one-time READ to one target and
+ * 15c, 16a, 17a; widened by #112) against the REAL provider of this app. One
+ * standard androidx FileProvider, two exposed paths (updates/ for the install
+ * handoff, exports/ for the share handoff), one-time READ to one target and
  * nothing else: every refusal here is the standard class behaving exactly
  * as declared — no subclass, no override, no second surface.
  *
@@ -200,6 +202,53 @@ public class FileProviderContractTest {
             PackageManager.PERMISSION_DENIED,
             ctx.checkUriPermission(uri, -1, installerUid, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         );
+    }
+
+    @Test
+    public void anExportInsideExportsBecomesAShareableUri() throws Exception {
+        // The #112 regression, pinned against the REAL provider: 0.8.1 wrote
+        // .domino exports to the EXTERNAL files dir, which no configured root
+        // covers, and the share sheet died with "Failed to find configured
+        // root". The fix moves the write to filesDir/exports/ — this test is
+        // the proof that directory is a provider root: the exact call the
+        // Capacitor share plugin makes (FileProvider.getUriForFile against
+        // this app's one provider) must SUCCEED, with the 0700/0600 privacy
+        // the updates/ handoff already keeps (InstallPipelineTest's pattern).
+        File exports = new File(ctx.getFilesDir(), "exports");
+        assertTrue(exports.isDirectory() || exports.mkdirs());
+        assertEquals("the exports dir stays owner-only",
+            0700, android.system.Os.stat(exports.getAbsolutePath()).st_mode & 0777);
+        File domino = putAt(new File(exports, "NotesBoard.domino"), "title: x");
+        assertEquals("export files stay owner-only",
+            0600, android.system.Os.stat(domino.getAbsolutePath()).st_mode & 0777);
+        try {
+            Uri uri = FileProvider.getUriForFile(
+                ctx, ctx.getPackageName() + ".fileprovider", domino);
+            assertEquals("content", uri.getScheme());
+            assertEquals(ctx.getPackageName() + ".fileprovider", uri.getAuthority());
+        } finally {
+            domino.delete();
+        }
+    }
+
+    @Test
+    public void aFileInTheExternalFilesDirIsNotExposed() throws Exception {
+        // The #112 negative half: the fix must NOT answer the regression by
+        // widening exposure — the external files dir, where 0.8.1 wrote and
+        // the provider cannot see, stays unaddressable. If an
+        // external-files-path entry is ever added to file_paths.xml, this
+        // fails and the surface widening gets discussed on purpose.
+        File external = ctx.getExternalFilesDir(null);
+        Assume.assumeTrue("device without external storage", external != null);
+        File stray = putAt(new File(external, "domino-112-probe.domino"), "bytes");
+        try {
+            FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", stray);
+            fail("the external files dir must not be a provider root");
+        } catch (IllegalArgumentException expected) {
+            /* 0.8.1's exact error, kept as a contract */
+        } finally {
+            stray.delete();
+        }
     }
 
     private File put(String name, String content) throws IOException {

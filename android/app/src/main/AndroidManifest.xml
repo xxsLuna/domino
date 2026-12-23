@@ -54,12 +54,14 @@
         <!-- The app's only content surface (design D3/D3-a): the existing
              standard androidx FileProvider, kept — no custom provider, no
              subclass (getType is the standard one's extension lookup), no
-             intent-filter. Its paths file exposes filesDir/updates/ and
-             nothing else: the old path="." external/cache entries are gone
-             (no runtime code used them), so a marker or stray file can never
-             be addressed from outside. A URI leaves this app only through
-             the explicit one-time READ grant on the install intent
-             (DominoInstallPlugin). -->
+             intent-filter. Its paths file exposes filesDir/updates/ (the
+             install handoff) and filesDir/exports/ (#112: the export a share
+             sheet reads) and nothing else: the old path="." external/cache
+             entries are gone (no runtime code used them), so a marker or
+             stray file can never be addressed from outside. A URI leaves
+             this app only through the explicit one-time READ grant on the
+             install intent (DominoInstallPlugin) or the share sheet's own
+             one-time grant (Capacitor Share). -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

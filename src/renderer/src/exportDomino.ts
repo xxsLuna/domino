@@ -12,6 +12,16 @@ import type { BannerError } from './llmError'
  * needed, none requested) and hands the file to the system share sheet, where
  * the user picks Files, Drive, mail, whatever.
  *
+ * Where the file lands on Android is itself a contract (the 0.8.1 regression):
+ * the share sheet reads the written path through the app's FileProvider, whose
+ * paths file exposes ONLY subtrees of filesDir — so the write goes to
+ * filesDir/exports/ (`Directory.Data` + a fixed prefix), the one directory the
+ * provider's `exports` entry covers. The old external files dir
+ * (`Directory.External`) sat outside every configured root and the share died
+ * with "Failed to find configured root". The directory is 0700 and the files
+ * 0600 exactly as every other app-private write: filesDir is private and the
+ * platform's 0077 umask does the rest.
+ *
  * The write must say `encoding: UTF8`. Without it the plugin treats `data`
  * as base64, opens the file, and only then dies decoding UTF-8 text as base64
  * — which is how 0.5.x left three 0-byte .domino files and a share-less,
@@ -23,6 +33,14 @@ import type { BannerError } from './llmError'
 
 /** Which step of a native save failed. */
 export type DominoSavePhase = 'write' | 'share'
+
+/**
+ * The filesDir subdirectory an export lands in. One word shared by three
+ * promises: the write here, the `exports` entry of res/xml/file_paths.xml,
+ * and the instrumented FileProviderContractTest that proves a file in that
+ * directory really becomes a shareable URI.
+ */
+export const EXPORT_DIR = 'exports'
 
 /**
  * A failed save, tagged with the step that failed and the underlying error.
@@ -86,32 +104,36 @@ export async function saveDominoFile(name: string, text: string): Promise<void> 
     import('@capacitor/share')
   ])
   const bytes = new TextEncoder().encode(text).length
-  // The write step. `encoding` is the fix: absent, the plugin base64-decodes
-  // the text after already creating the file. The byte check catches the
-  // empty-or-short file anyway, and its leftover is deleted — the app's
-  // directory never keeps a 0-byte .domino.
+  // The write step, into filesDir/exports/ — the Data directory plus the
+  // fixed `exports/` prefix, the one location res/xml/file_paths.xml exposes
+  // as the `exports` root the share plugin's getUriForFile accepts. `encoding`
+  // is the fix: absent, the plugin base64-decodes the text after already
+  // creating the file. The byte check catches the empty-or-short file anyway,
+  // and its leftover is deleted — the app's directory never keeps a 0-byte
+  // .domino.
+  const exportPath = `${EXPORT_DIR}/${fileName}`
   let writtenUri: string
   try {
     const written = await Filesystem.writeFile({
-      path: fileName,
+      path: exportPath,
       data: text,
       encoding: Encoding.UTF8,
-      directory: Directory.External, // the app's own dir: readable by the share sheet, no permission
-      recursive: true
+      directory: Directory.Data, // filesDir: private, and inside the provider's exports root
+      recursive: true // creates exports/ on first use, under the platform's 0077 umask
     })
     writtenUri = written.uri
-    const info = await Filesystem.stat({ path: fileName, directory: Directory.External })
+    const info = await Filesystem.stat({ path: exportPath, directory: Directory.Data })
     if (info.size !== bytes) {
       throw new Error(`wrote ${info.size} of ${bytes} bytes`)
     }
-    console.info(`[domino-export] write=ok dir=external file=${fileName} bytes=${bytes}`)
+    console.info(`[domino-export] write=ok dir=exports file=${fileName} bytes=${bytes}`)
   } catch (writeErr) {
     // Whatever the failed write left behind is 0 bytes of promise: delete it.
-    await Filesystem.deleteFile({ path: fileName, directory: Directory.External }).catch(
+    await Filesystem.deleteFile({ path: exportPath, directory: Directory.Data }).catch(
       () => undefined
     )
     console.warn(
-      `[domino-export] write=fail dir=external file=${fileName} bytes=${bytes} err=${reasonOf(writeErr)}`
+      `[domino-export] write=fail dir=exports file=${fileName} bytes=${bytes} err=${reasonOf(writeErr)}`
     )
     throw new DominoSaveError('write', reasonOf(writeErr))
   }
