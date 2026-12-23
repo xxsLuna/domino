@@ -18,6 +18,9 @@ public class MainActivity extends BridgeActivity {
         // 0.8.0 self-update: native APK download, verification gates and the
         // one-time-grant FileProvider handoff to the system installer.
         registerPlugin(DominoInstallPlugin.class);
+        // #118-A/B: pinned 0700/0600 modes for exports/ and the symlink truth
+        // its startup sweep needs — neither exists in the stock Filesystem.
+        registerPlugin(DominoExportPlugin.class);
         // Draw behind the status/navigation bars; the web app pads itself with
         // the safe-area insets Capacitor's SystemBars plugin provides.
         // Bars start DARK (light icons, transparent): auto-detection keyed off

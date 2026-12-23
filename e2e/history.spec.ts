@@ -55,11 +55,14 @@ test.describe('screen history drawer', () => {
 
     // …and the stack survives a restart: reload lands on home (nothing
     // auto-reopens), so reopen the app — the runtime restores the view AND
-    // the persisted stack.
+    // the persisted stack. The web vault keeps the sign-in token in memory
+    // only (#118), so after a reload the app reopens signed-out: sign in
+    // again and the persisted signed-in stack comes back under it.
     await page.reload()
     await page.getByLabel('domino URL').fill('http://localhost:8790/app.domino')
     await page.getByRole('button', { name: '열기' }).click()
     await dismissConsent(page)
+    await login(page)
     await expect(page.getByRole('button', { name: '화면 히스토리' })).toBeVisible({ timeout: 20_000 })
     await page.getByRole('button', { name: '화면 히스토리' }).click()
     const restoredRows = page.locator('.history-panel.is-open .history-item')
@@ -118,11 +121,15 @@ test.describe('screen history drawer', () => {
     ).toHaveAttribute('data-kind', 'start')
 
     // …and across a real restart: the reopened app restores the stack AND
-    // the pinned set from device-local prefs.
+    // the pinned set from device-local prefs. On WEB the vault keeps the
+    // sign-in token in memory only (#118), so the reload lands signed-out:
+    // signing in again brings the persisted signed-in stack and the pins
+    // back under the same auth state.
     await page.reload()
     await page.getByLabel('domino URL').fill('http://localhost:8790/app.domino')
     await page.getByRole('button', { name: '열기' }).click()
     await dismissConsent(page)
+    await login(page)
     await expect(page.getByRole('button', { name: '화면 히스토리' })).toBeVisible({ timeout: 20_000 })
     await page.getByRole('button', { name: '화면 히스토리' }).click()
     const reopened = page.locator('.history-panel.is-open')

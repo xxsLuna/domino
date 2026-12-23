@@ -22,11 +22,19 @@ import {
 
 const mocks = vi.hoisted(() => ({
   native: false,
-  fs: { writeFile: vi.fn(), stat: vi.fn(), deleteFile: vi.fn() },
+  fs: {
+    writeFile: vi.fn(),
+    stat: vi.fn(),
+    deleteFile: vi.fn(),
+    readdir: vi.fn(),
+    rmdir: vi.fn()
+  },
+  plugin: { chmod: vi.fn(), isSymlink: vi.fn() },
   share: { share: vi.fn() }
 }))
 
 vi.mock('./platform', () => ({ isNativeMobile: () => mocks.native }))
+vi.mock('@capacitor/core', () => ({ registerPlugin: () => mocks.plugin }))
 vi.mock('@capacitor/filesystem', () => ({
   Filesystem: mocks.fs,
   Directory: { Data: 'DATA', Cache: 'CACHE' },
@@ -46,6 +54,10 @@ beforeEach(() => {
   mocks.fs.writeFile.mockResolvedValue({ uri: URI })
   mocks.fs.stat.mockResolvedValue({ size: BYTES })
   mocks.fs.deleteFile.mockResolvedValue(undefined)
+  mocks.fs.readdir.mockResolvedValue({ files: [] })
+  mocks.fs.rmdir.mockResolvedValue(undefined)
+  mocks.plugin.chmod.mockResolvedValue(undefined)
+  mocks.plugin.isSymlink.mockResolvedValue({ symlink: false })
   mocks.share.share.mockResolvedValue({ activityType: '' })
   vi.spyOn(console, 'info').mockImplementation(() => {})
   vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -109,7 +121,20 @@ describe('saveDominoFile on Android', () => {
       url: URI,
       dialogTitle: '팀 휴가함.domino'
     })
-    expect(mocks.fs.deleteFile).not.toHaveBeenCalled()
+    // #118-B: modes pinned right after the write, so the export does not
+    // inherit the process umask — dir 0700, the fresh file 0600.
+    expect(mocks.plugin.chmod).toHaveBeenCalledWith({ path: 'exports', mode: 0o700 })
+    expect(mocks.plugin.chmod).toHaveBeenCalledWith({
+      path: 'exports/팀 휴가함.domino',
+      mode: 0o600
+    })
+    // #118-A: the sheet took the file, so the plaintext copy is gone — the
+    // one delete for a happy path, never an external-directory one.
+    expect(mocks.fs.deleteFile).toHaveBeenCalledTimes(1)
+    expect(mocks.fs.deleteFile).toHaveBeenCalledWith({
+      path: 'exports/팀 휴가함.domino',
+      directory: 'DATA'
+    })
   })
 
   it('lands on the provider root: the export dir is the exports entry, not external storage', async () => {
@@ -145,6 +170,17 @@ describe('saveDominoFile on Android', () => {
     expect(mocks.fs.writeFile.mock.calls[0][0].path).toBe('exports/a-b-c-d-e-f-g-h-i.domino')
   })
 
+  it('a name full of control characters lands on a path with none left', async () => {
+    // #118-B: \n smuggles a line break, \0 truncates — neither may survive
+    // the sanitize, because both ride on into provider paths.
+    await saveDominoFile('a\nb\x00c\x1fd', TEXT)
+    const path = mocks.fs.writeFile.mock.calls[0][0].path as string
+    expect(path).toBe('exports/a-b-c-d.domino')
+    // The literal word is safe too: no byte below 0x20 anywhere in it.
+    // eslint-disable-next-line no-control-regex -- the rule this test proves
+    expect(/[\x00-\x1f]/.test(path)).toBe(false)
+  })
+
   it('a write that throws is a WRITE failure and its leftover is deleted', async () => {
     mocks.fs.writeFile.mockRejectedValue(new Error('bad base-64'))
     const err = await saveDominoFile('NotesBoard', TEXT).catch((e: unknown) => e)
@@ -178,18 +214,25 @@ describe('saveDominoFile on Android', () => {
     expect(mocks.fs.deleteFile).toHaveBeenCalled()
   })
 
-  it('dismissing the share sheet is an answer, not a failure', async () => {
+  it('dismissing the share sheet is an answer, not a failure — and still cleans up', async () => {
     mocks.share.share.mockRejectedValue(new Error('Share canceled'))
     await expect(saveDominoFile('NotesBoard', TEXT)).resolves.toBeUndefined()
-    expect(mocks.fs.deleteFile).not.toHaveBeenCalled() // the file stands
+    // #118-A: a dismissed sheet leaves no reason for the plaintext copy to
+    // stand — the user chose not to share it, the file goes with the sheet.
+    expect(mocks.fs.deleteFile).toHaveBeenCalledWith({
+      path: 'exports/NotesBoard.domino',
+      directory: 'DATA'
+    })
   })
 
-  it('a failing share blames the SHARE step and keeps the written file', async () => {
+  it('a failing share blames the SHARE step and leaves the file to the boot sweep', async () => {
     mocks.share.share.mockRejectedValue(new Error('Unsupported url'))
     const err = await saveDominoFile('NotesBoard', TEXT).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(DominoSaveError)
     expect((err as DominoSaveError).phase).toBe('share')
     expect((err as DominoSaveError).reason).toContain('Unsupported url')
+    // No cleanup here: a failed share's leftover is the startup sweep's
+    // problem (nativeExport.sweepExports), not this call's.
     expect(mocks.fs.deleteFile).not.toHaveBeenCalled()
   })
 

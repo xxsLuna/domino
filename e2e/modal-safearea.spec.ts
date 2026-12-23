@@ -10,7 +10,10 @@ import { expect, test, type Page } from '@playwright/test'
 test.describe('modals keep clear of the simulated system bars', () => {
   test.use({ viewport: { width: 360, height: 780 } })
 
-  /** Pin the mock endpoint and the suite language (fresh context is empty). */
+  /** Pin the mock endpoint and the suite language (fresh context is empty).
+   *  No apiKey: the mock is loopback (keyless turns) and seeding a key would
+   *  turn the boot into a migration run with its one-time notice banner
+   *  (#118) — webkey.spec.ts owns that path. */
   const seed = (page: Page) =>
     page.evaluate(() => {
       localStorage.setItem(
@@ -18,8 +21,7 @@ test.describe('modals keep clear of the simulated system bars', () => {
         JSON.stringify({
           provider: 'chat_completions',
           baseUrl: 'http://127.0.0.1:8790/v1',
-          model: 'mock',
-          apiKey: 'e2e-key'
+          model: 'mock'
         })
       )
       localStorage.setItem('domino:lang', 'ko')

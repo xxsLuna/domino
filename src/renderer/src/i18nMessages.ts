@@ -182,7 +182,7 @@ const ko = {
   'maker.t6.desc': '신청서 → 승인/반려',
   'maker.t6.prompt': '사내 비품 신청 앱. 직원 로그인(POST /login {email, password} → access_token). GET /requests 가 내 신청 [{id, item, reason, status, createdAt}], POST /requests {item, reason} 로 신청, POST /requests/:id/decision {approve, note} 는 관리자만. 화면: 내 신청 목록, 새 신청 폼, 관리자 승인 대기 목록(승인/반려 버튼).',
 
-  'set.llmDescWeb': '이 기기의 브라우저 저장소에만 저장되며(공용 PC 주의)',
+  'set.llmDescWeb': '이 탭의 메모리에서만 유지되어 새로고침하면 사라지고',
   'set.llmDescElectron': 'OS 키체인 기반 safeStorage로 암호화 저장되며',
   'set.llmDescTail': '서버로 전송되지 않습니다.',
   'set.provider': 'Provider',
@@ -211,6 +211,18 @@ const ko = {
   'set.hideKey': '키 숨기기',
   'set.keyStatusRegistered': '키 등록됨',
   'set.keyStatusNone': '등록된 키 없음',
+  'set.webKeyTitle': '세션 키',
+  'set.webKeyNote':
+    '웹에서는 키와 토큰을 이 탭의 메모리에만 보관합니다 — 어떤 브라우저 저장소에도 기록되지 않아 새로고침이나 새 탭에서는 다시 입력해야 합니다.',
+  'set.keyIdle': '유휴 잠금 (분)',
+  'set.keyIdleNote':
+    '설정한 분 동안 조작이 없으면 메모리의 키를 지우고 다음 호출부터 재입력을 요구합니다. 기본 10분, 0은 끔.',
+  'set.keyLock': '키 비우기',
+  'app.keyMigratedTitle': '키 저장 방식이 바뀌었습니다',
+  'app.keyMigrated':
+    '저장되어 있던 키와 토큰을 이 탭의 메모리로 옮기고 저장소에서 지웠습니다. 이제 디스크에 남지 않으므로 새로고침 후에는 키를 다시 입력해야 합니다.',
+  'app.keyLockedTitle': '키가 지워졌습니다',
+  'app.keyLocked': '오랜 비활성(또는 직접 요청)으로 메모리에서 키가 지워졌습니다. 설정에서 다시 입력하면 계속할 수 있습니다.',
   'set.keyStatusInvalid': '키 형식이 올바르지 않습니다 — 저장 전에 공백·잘림이 없는지 확인하세요',
   'set.keyTest': '연결 테스트',
   'set.keyTesting': '테스트 중…',
@@ -633,7 +645,7 @@ const en: Record<MessageKey, string> = {
   'maker.t6.prompt': 'Internal supplies request app. Employee login (POST /login {email, password} → access_token). GET /requests returns my requests [{id, item, reason, status, createdAt}]; POST /requests {item, reason} submits one; POST /requests/:id/decision {approve, note} is admin-only. Screens: my requests, a new-request form, an admin pending-approval list (approve/reject buttons).',
 
   'set.llmDescWeb':
-    'it is stored only in this device\u2019s browser storage (beware on shared PCs) and',
+    'it is kept in this tab\u2019s memory only (a reload clears it) and',
   'set.llmDescElectron': 'it is stored encrypted via OS-keychain safeStorage and',
   'set.llmDescTail': 'never sent to any server.',
   'set.provider': 'Provider',
@@ -662,6 +674,19 @@ const en: Record<MessageKey, string> = {
   'set.hideKey': 'Hide key',
   'set.keyStatusRegistered': 'Key registered',
   'set.keyStatusNone': 'No key stored',
+  'set.webKeyTitle': 'Session key',
+  'set.webKeyNote':
+    'On the web, keys and tokens live in this tab’s memory only — nothing is written to browser storage, so they must be re-entered after a reload or in a new tab.',
+  'set.keyIdle': 'Idle lock (minutes)',
+  'set.keyIdleNote':
+    'Wipes the in-memory key after this many idle minutes; the next provider call asks for it again. Default 10, 0 turns it off.',
+  'set.keyLock': 'Clear key',
+  'app.keyMigratedTitle': 'Key storage changed',
+  'app.keyMigrated':
+    'Your previously stored keys and tokens were moved into this tab’s memory and erased from storage — nothing stays on disk anymore, so a reload now means re-entering the key.',
+  'app.keyLockedTitle': 'Key cleared',
+  'app.keyLocked':
+    'The key was wiped from memory after a long pause (or on request). Re-enter it in Settings to continue.',
   'set.keyStatusInvalid': 'Key format looks wrong — check for spaces or a truncated paste before saving',
   'set.keyTest': 'Connection test',
   'set.keyTesting': 'Testing…',
@@ -1076,7 +1101,7 @@ const zh: Record<MessageKey, string> = {
   'maker.t6.desc': '申请单 → 通过/驳回',
   'maker.t6.prompt': '内部用品申请应用。员工登录（POST /login {email, password} → access_token）。GET /requests 返回我的申请 [{id, item, reason, status, createdAt}]；POST /requests {item, reason} 提交申请；POST /requests/:id/decision {approve, note} 仅管理员可用。页面：我的申请列表、新建申请表单、管理员待审批列表（批准/驳回按钮）。',
 
-  'set.llmDescWeb': '仅保存在本设备的浏览器存储中（公用电脑请注意）且',
+  'set.llmDescWeb': '仅保存在该标签页的内存中（重新加载后会清除）且',
   'set.llmDescElectron': '通过 OS 钥匙串 safeStorage 加密保存且',
   'set.llmDescTail': '不会发送到任何服务器。',
   'set.provider': 'Provider',
@@ -1105,6 +1130,17 @@ const zh: Record<MessageKey, string> = {
   'set.hideKey': '隐藏密钥',
   'set.keyStatusRegistered': '密钥已注册',
   'set.keyStatusNone': '未存储密钥',
+  'set.webKeyTitle': '会话密钥',
+  'set.webKeyNote':
+    '网页端的密钥和令牌只保存在该标签页的内存中，不写入任何浏览器存储——重新加载或在新标签页打开后需重新输入。',
+  'set.keyIdle': '空闲锁定（分钟）',
+  'set.keyIdleNote': '无操作达到设定分钟后清除内存中的密钥，下次调用将再次要求输入。默认 10，填 0 关闭。',
+  'set.keyLock': '清除密钥',
+  'app.keyMigratedTitle': '密钥存储方式已变更',
+  'app.keyMigrated':
+    '原先保存的密钥和令牌已移入该标签页的内存并从存储中清除，不再落盘；重新加载后需重新输入密钥。',
+  'app.keyLockedTitle': '密钥已清除',
+  'app.keyLocked': '长时间无操作后（或手动）密钥已从内存中清除。请在设置中重新输入后继续。',
   'set.keyStatusInvalid': '密钥格式有误——保存前请检查是否有多余空格或粘贴不完整',
   'set.keyTest': '连接测试',
   'set.keyTesting': '测试中…',
@@ -1510,7 +1546,7 @@ const ja: Record<MessageKey, string> = {
   'maker.t6.desc': '申請フォーム → 承認/却下',
   'maker.t6.prompt': '社内備品申請アプリ。従業員ログイン（POST /login {email, password} → access_token）。GET /requests が自分の申請 [{id, item, reason, status, createdAt}] を返し、POST /requests {item, reason} で申請、POST /requests/:id/decision {approve, note} は管理者のみ。画面：自分の申請一覧、新規申請フォーム、管理者の承認待ち一覧（承認/却下ボタン）。',
 
-  'set.llmDescWeb': 'この端末のブラウザストレージにのみ保存され（共用 PC では注意）、',
+  'set.llmDescWeb': 'このタブのメモリでのみ保持され（リロードで消えます）、',
   'set.llmDescElectron': 'OS キーチェーンの safeStorage で暗号化して保存され、',
   'set.llmDescTail': 'サーバーへ送信されることはありません。',
   'set.provider': 'Provider',
@@ -1539,6 +1575,17 @@ const ja: Record<MessageKey, string> = {
   'set.hideKey': 'キーを隠す',
   'set.keyStatusRegistered': 'キー登録済み',
   'set.keyStatusNone': 'キー未登録',
+  'set.webKeyTitle': 'セッショングキー',
+  'set.webKeyNote':
+    'Web ではキーとトークンをこのタブのメモリだけで保持します。ブラウザのストレージには一切書かないため、リロードや新しいタブでは再入力が必要です。',
+  'set.keyIdle': 'アイドルロック（分）',
+  'set.keyIdleNote': '指定分なにも操作がないとメモリ内のキーを消去し、次の呼び出しで再入力を求めます。既定 10、0 でオフ。',
+  'set.keyLock': 'キーを消去',
+  'app.keyMigratedTitle': 'キーの保存方式が変わりました',
+  'app.keyMigrated':
+    '保存されていたキーとトークンをこのタブのメモリへ移し、ストレージから消去しました。ディスクに残らないため、リロード後はキーの再入力が必要です。',
+  'app.keyLockedTitle': 'キーを消去しました',
+  'app.keyLocked': '長い停止後（または手動で）メモリからキーを消去しました。設定で再入力すると続けられます。',
   'set.keyStatusInvalid': 'キーの形式が不正のようです — 保存前にスペースや欠けがないか確認してください',
   'set.keyTest': '接続テスト',
   'set.keyTesting': 'テスト中…',
@@ -1958,7 +2005,7 @@ const ru: Record<MessageKey, string> = {
   'maker.t6.prompt': 'Заявки на внутренние расходники. Вход сотрудника (POST /login {email, password} → access_token). GET /requests возвращает мои заявки [{id, item, reason, status, createdAt}]; POST /requests {item, reason} создаёт заявку; POST /requests/:id/decision {approve, note} — только для админа. Экраны: мои заявки, форма новой заявки, список на согласовании у админа (кнопки утвердить/отклонить).',
 
   'set.llmDescWeb':
-    'он хранится только в хранилище браузера этого устройства (осторожно на общих ПК) и',
+    'он хранится только в памяти этой вкладки (перезагрузка стирает его) и',
   'set.llmDescElectron': 'он хранится в зашифрованном виде через safeStorage ОС и',
   'set.llmDescTail': 'никуда не передаётся.',
   'set.provider': 'Провайдер',
@@ -1988,6 +2035,19 @@ const ru: Record<MessageKey, string> = {
   'set.hideKey': 'Скрыть ключ',
   'set.keyStatusRegistered': 'Ключ зарегистрирован',
   'set.keyStatusNone': 'Ключ не сохранён',
+  'set.webKeyTitle': 'Ключ сессии',
+  'set.webKeyNote':
+    'В вебе ключи и токены живут только в памяти этой вкладки — в хранилище браузера не пишется ничего, после перезагрузки или в новой вкладке их нужно ввести заново.',
+  'set.keyIdle': 'Блокировка при бездействии (мин)',
+  'set.keyIdleNote':
+    'Стирает ключ из памяти после этого числа минут бездействия; следующий запрос к провайдеру снова попросит его. По умолчанию 10, 0 — выкл.',
+  'set.keyLock': 'Стереть ключ',
+  'app.keyMigratedTitle': 'Хранение ключей изменилось',
+  'app.keyMigrated':
+    'Ранее сохранённые ключи и токены перенесены в память этой вкладки и стёрты из хранилища — на диске ничего не остаётся, после перезагрузки ключ нужно ввести снова.',
+  'app.keyLockedTitle': 'Ключ стёрт',
+  'app.keyLocked':
+    'После долгого простоя (или вручную) ключ стёрт из памяти. Введите его заново в настройках, чтобы продолжить.',
   'set.keyStatusInvalid': 'Формат ключа выглядит неверным — проверьте пробелы и неполную вставку перед сохранением',
   'set.keyTest': 'Тест подключения',
   'set.keyTesting': 'Тест…',

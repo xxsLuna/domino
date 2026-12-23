@@ -169,7 +169,14 @@ On first open, domino remembers the definition in your recent list.
 ### 2. Register your LLM key (BYOK)
 
 Press ⚙ → choose a provider → paste your key → save. Keys are encrypted with the OS
-keychain on desktop (`safeStorage`) and kept in `localStorage` on the web. See
+keychain on desktop (`safeStorage`) and kept in the Android Keystore on the phone
+shell. On the web there is nothing to encrypt with, so the key (and domino tokens)
+live in the tab's memory **only** — nothing key-shaped is written to localStorage,
+IndexedDB or Cache Storage, and after a reload, a new tab or a restart you enter
+the key again (Settings can also wipe it on an idle timeout, or on demand with
+"키 비우기"). Note that memory-only closes the disk/backup exposure, not the
+in-page one: a successful XSS, or another script on a shared origin, can still
+read a live key while the tab is open. See
 [Supported providers](#supported-llm-providers) for the endpoints.
 
 ### 3. Interact — the agent renders the next screen

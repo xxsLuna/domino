@@ -6,11 +6,15 @@ import { isQuotaError, type BulkKeyValueStorage } from '@core/session/kv'
 import { withQuotaRelief, type StorageErrorEvent } from '@core/session/storageAudit'
 import { externalHrefFor } from '@core/ui/links'
 import type { NativeStreamPlugin } from './nativeStream'
+import { createWebVault, type PlainKv, type WebKeyControls, type WebVault } from './webVault'
 
 /**
  * Platform bridge: the renderer talks to Electron through window.dominoBridge
- * when present; on web/Android (Capacitor) everything falls back to
- * localStorage. Core code only ever sees the KeyValueStorage interface.
+ * when present; on Android (Capacitor) everything rides the Keystore, and on
+ * web it falls back to localStorage — with ONE exception: secrets (LLM keys,
+ * tokens, session vars) never persist there and live in this tab's memory
+ * only (webVault, #118). Core code only ever sees the KeyValueStorage
+ * interface.
  */
 
 interface SecureStore {
@@ -355,6 +359,27 @@ function secureAdapter(): BulkKeyValueStorage {
   }
 }
 
+/**
+ * Web (#118): the browser has nothing like safeStorage or the Keystore, so
+ * every secret that used to ride localStorage now lives in the session-only
+ * vault — memory only, idle-wiped, re-entered after a reload. Under the
+ * mutation switch (`domino:webkey-store=plain`) the vault persists like the
+ * old plaintext build again; the disk-grep e2e test uses it to prove its own
+ * teeth.
+ */
+function webLocalStorage(): PlainKv {
+  return {
+    getItem: (key) => window.localStorage.getItem(key),
+    setItem: (key, value) => {
+      window.localStorage.setItem(key, value)
+    },
+    removeItem: (key) => {
+      window.localStorage.removeItem(key)
+    },
+    keys: () => Object.keys(window.localStorage)
+  }
+}
+
 /* ------------------------- storage failure reporting ------------------------ */
 
 export type { StorageErrorEvent }
@@ -385,6 +410,7 @@ function emitStorageError(e: StorageErrorEvent): void {
 /* --------------------------------- storage -------------------------------- */
 
 let cached: BulkKeyValueStorage | null = null
+let webVault: WebVault | null = null
 
 export function getStorage(): KeyValueStorage {
   if (cached) return cached
@@ -414,16 +440,50 @@ export function getStorage(): KeyValueStorage {
   } else if (isNativeMobile()) {
     cached = withQuotaRelief(secureAdapter(), emitStorageError)
   } else {
-    cached = withQuotaRelief(localStorageAdapter(), emitStorageError)
+    webVault = createWebVault(webLocalStorage())
+    cached = withQuotaRelief(webVault.storage, emitStorageError)
+    webVault.startIdleWatch()
   }
   return cached
 }
 
 /**
+ * Web only: the session-key controls (idle timeout, manual wipe, wipe
+ * event). Null on desktop/Android, where secrets sit in the keyring or the
+ * Keystore and nothing here can or should wipe them.
+ */
+export function getWebKeyControls(): WebKeyControls | null {
+  if (cached === null) getStorage()
+  return webVault?.controls ?? null
+}
+
+/** Web only: wipe every session secret from memory (the "clear key" button). */
+export function lockWebKeys(): boolean {
+  return getWebKeyControls()?.lock() ?? false
+}
+
+/** Web only: subscribe to vault wipes (idle or manual). Elsewhere a no-op. */
+export function onWebKeyLocked(cb: () => void): () => void {
+  const controls = getWebKeyControls()
+  return controls ? controls.onLocked(cb) : () => undefined
+}
+
+/**
+ * Web only: resolves true ONCE right after this build's first run moved an
+ * older build's plaintext secrets out of storage — the one-time re-entry
+ * notice.
+ */
+export function consumeWebKeyMigrationNotice(): Promise<boolean> {
+  if (cached === null) getStorage()
+  return webVault ? webVault.consumeMigrationNotice() : Promise.resolve(false)
+}
+
+/**
  * Desktop only: whether a saved secret can be encrypted at all right now,
  * and whether an older build left one unencrypted on disk. Null outside
- * Electron — web (localStorage by design) and Android (Keystore) have no
- * such failure to report and keep their existing behaviour.
+ * Electron — web (secrets are session-memory by design, see webVault) and
+ * Android (Keystore) have no such failure to report and keep their existing
+ * behaviour.
  */
 export async function getKeyStorageStatus(): Promise<KeyStorageStatus | null> {
   const secure = window.dominoBridge?.secure

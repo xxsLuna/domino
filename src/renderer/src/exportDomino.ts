@@ -1,4 +1,5 @@
 import { isNativeMobile } from './platform'
+import { EXPORT_DIR, secureExport } from './nativeExport'
 import type { BannerError } from './llmError'
 
 /**
@@ -18,9 +19,11 @@ import type { BannerError } from './llmError'
  * filesDir/exports/ (`Directory.Data` + a fixed prefix), the one directory the
  * provider's `exports` entry covers. The old external files dir
  * (`Directory.External`) sat outside every configured root and the share died
- * with "Failed to find configured root". The directory is 0700 and the files
- * 0600 exactly as every other app-private write: filesDir is private and the
- * platform's 0077 umask does the rest.
+ * with "Failed to find configured root". The modes are pinned, not inherited:
+ * secureExport (nativeExport) chmods the directory 0700 and the file 0600
+ * immediately after the write, and when the sheet is done — shared or
+ * dismissed — the plaintext copy is deleted; a failed share's leftover is
+ * swept by the next boot's sweepExports.
  *
  * The write must say `encoding: UTF8`. Without it the plugin treats `data`
  * as base64, opens the file, and only then dies decoding UTF-8 text as base64
@@ -35,12 +38,15 @@ import type { BannerError } from './llmError'
 export type DominoSavePhase = 'write' | 'share'
 
 /**
- * The filesDir subdirectory an export lands in. One word shared by three
- * promises: the write here, the `exports` entry of res/xml/file_paths.xml,
- * and the instrumented FileProviderContractTest that proves a file in that
- * directory really becomes a shareable URI.
+ * The filesDir subdirectory an export lands in — it lives with its cleanup
+ * (nativeExport) and is re-exported here because every consumer of a save
+ * already imports this module. The one word is kept honest by four parties:
+ * the write below, the guards of DominoExportPlugin.java, the `exports`
+ * entry of res/xml/file_paths.xml, and the instrumented
+ * FileProviderContractTest that proves a file in that directory really
+ * becomes a shareable URI.
  */
-export const EXPORT_DIR = 'exports'
+export { EXPORT_DIR } from './nativeExport'
 
 /**
  * A failed save, tagged with the step that failed and the underlying error.
@@ -96,9 +102,12 @@ export async function saveDominoFile(name: string, text: string): Promise<void> 
     setTimeout(() => URL.revokeObjectURL(url), 1000)
     return
   }
-  // A domino's own name may carry anything — the file name gets the characters
-  // the filesystem refuses collapsed away.
-  const fileName = `${name.replace(/[/\\:*?"<>|]/g, '-')}.domino`
+  // A domino's own name may carry anything — the file name gets the
+  // characters a filesystem (or a FAT-compliant provider) refuses collapsed
+  // away: the classic set plus every path control character (\n, \0…), so a
+  // domino name can never smuggle line breaks or truncation into the path.
+  // eslint-disable-next-line no-control-regex -- control chars are the point
+  const fileName = `${name.replace(/[/\\:*?"<>|\x00-\x1f]/g, '-')}.domino`
   const [{ Filesystem, Directory, Encoding }, { Share }] = await Promise.all([
     import('@capacitor/filesystem'),
     import('@capacitor/share')
@@ -119,9 +128,21 @@ export async function saveDominoFile(name: string, text: string): Promise<void> 
       data: text,
       encoding: Encoding.UTF8,
       directory: Directory.Data, // filesDir: private, and inside the provider's exports root
-      recursive: true // creates exports/ on first use, under the platform's 0077 umask
+      recursive: true // creates exports/ on first use; secureExport pins its 0700
     })
     writtenUri = written.uri
+    // Pin the modes now, while we hold the path: exports/ 0700, this file
+    // 0600 — explicit, not "whatever the process umask felt like". A refusal
+    // is logged but does not sink the save: the bytes are written and the
+    // share can still succeed, and every Android device we target creates
+    // filesDir entries private anyway.
+    try {
+      await secureExport(exportPath)
+    } catch (permErr) {
+      console.warn(
+        `[domino-export] chmod=fail dir=exports file=${fileName} err=${reasonOf(permErr)}`
+      )
+    }
     const info = await Filesystem.stat({ path: exportPath, directory: Directory.Data })
     if (info.size !== bytes) {
       throw new Error(`wrote ${info.size} of ${bytes} bytes`)
@@ -137,13 +158,28 @@ export async function saveDominoFile(name: string, text: string): Promise<void> 
     )
     throw new DominoSaveError('write', reasonOf(writeErr))
   }
-  // The share step: the bytes are on disk no matter what the sheet does.
+  // The share step. The plaintext copy lives only as long as the sheet
+  // needs it: once the sheet is done — shared or dismissed — the export is
+  // deleted (the receiving app got its bytes through the provider, the
+  // dismissal was an answer). A FAILED share is the one case that leaves
+  // the file behind, and it does not stay long: every boot sweeps exports/
+  // down to the newest leftover (sweepExports, nativeExport).
   try {
     await Share.share({ title: fileName, url: writtenUri, dialogTitle: fileName })
+    console.info(`[domino-export] share=ok dir=exports file=${fileName} cleanup=deleted`)
   } catch (err) {
-    // Dismissing the sheet is an answer, not a failure: the file is written.
-    if (/cancel/i.test((err as Error).message ?? String(err))) return
+    // Dismissing the sheet is an answer, not a failure — but it still gets
+    // its cleanup; a refusal to delete is noise, not a save failure.
+    if (/cancel/i.test((err as Error).message ?? String(err))) {
+      await Filesystem.deleteFile({ path: exportPath, directory: Directory.Data }).catch(
+        () => undefined
+      )
+      return
+    }
     console.warn(`[domino-export] share=fail file=${fileName} bytes=${bytes} err=${reasonOf(err)}`)
     throw new DominoSaveError('share', reasonOf(err))
   }
+  await Filesystem.deleteFile({ path: exportPath, directory: Directory.Data }).catch(
+    () => undefined
+  )
 }
