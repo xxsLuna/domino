@@ -57,6 +57,8 @@ const PART_PREFIXES: Array<[DominoPart, string]> = [
   ['screens', 'domino:page:'],
   ['views', 'domino:view:'],
   ['history', 'domino:history:'],
+  // Drawer pins ride the history part: reset that wipes the stack wipes them too.
+  ['history', 'domino:history-pins:'],
   ['graph', 'domino:graph:'],
   // Opener actions seen writing (link learning): they go with the graph.
   ['graph', 'domino:writers:'],
@@ -184,7 +186,9 @@ export function dominoKeys(id: string, parts: readonly DominoPart[] = ALL_PARTS)
         out.push(
           `domino:history:${id}`,
           `domino:history:${id}::auth:true`,
-          `domino:history:${id}::auth:false`
+          `domino:history:${id}::auth:false`,
+          `domino:history-pins:${id}::auth:true`,
+          `domino:history-pins:${id}::auth:false`
         )
         break
       default:

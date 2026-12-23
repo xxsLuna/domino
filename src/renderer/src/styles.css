@@ -1052,6 +1052,60 @@
   color: var(--muted);
 }
 
+/* Drawer search box: filters the visible rows locally (label + edit note),
+   case-insensitive, Korean partials included. Below the head so the close
+   button stays the drawer's first tab stop. */
+.history-search {
+  padding: 8px 8px 0;
+}
+.history-search-input {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--separator);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-size: 13px;
+}
+.history-search-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+/* One row = the whole-row restore button plus the pin toggle riding at its
+   right edge (a button cannot nest a button, so the pin is a sibling). */
+.history-row {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+}
+.history-row .history-item {
+  flex: 1;
+  min-width: 0;
+}
+.history-pin {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.history-pin[aria-pressed='true'] {
+  color: var(--accent);
+}
+/* A filter with no matches says so — an empty list alone reads as a bug. */
+.history-empty {
+  padding: 16px 10px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+
 /* Command palette (⌘K) rows. */
 .palette-item {
   display: flex;
