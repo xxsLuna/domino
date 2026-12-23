@@ -1185,6 +1185,19 @@
   width: min(240px, 60%);
 }
 
+/* The web/PWA update notice: a floating strip at the top over every screen.
+   Fixed on purpose — an update notice must not steal layout from the app it
+   is announcing (the rule the desktop update dialog already follows). Below
+   the modals' layer so a dialog keeps priority while it is open. */
+.web-update-notice {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+  width: min(480px, calc(100vw - 24px));
+}
+
 /* ----------------------------- file drop ---------------------------- */
 .drop-overlay {
   position: fixed;

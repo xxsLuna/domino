@@ -14,12 +14,16 @@
 const CACHE = 'domino-shell-v2'
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches
-      .open(CACHE)
-      .then((cache) => cache.addAll(['./']))
-      .then(() => self.skipWaiting())
-  )
+  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(['./'])))
+})
+
+// No skipWaiting() on install: an update that lands while the app is running
+// must not swap the shell under it. The new worker goes into WAITING and the
+// page decides — web/PWA asks with the "a new version is ready" banner and
+// posts SKIP_WAITING on reload, the desktop/phone shells (which own their own
+// updaters) post it as soon as the worker is installed.
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') self.skipWaiting()
 })
 
 self.addEventListener('activate', (event) => {
