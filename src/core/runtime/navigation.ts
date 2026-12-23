@@ -6,6 +6,7 @@ import {
   isReplayableEvent
 } from '../actionPolicy'
 import type { PlannedPage } from '../agent/pregen'
+import { stableNodeKey } from '../nodeKey'
 import type { ChatMessage } from '../llm/types'
 import { withoutLearned, type GraphEdge } from '../pageGraph'
 import { resolvePageId } from '../pageLinks'
@@ -44,6 +45,13 @@ export interface PressAnswer {
   label: string
   event: string
   /**
+   * The pressed node's content fingerprint (stableNodeKey; its id when the
+   * node was not on the page). Wherever a press outlives the spec it was
+   * made on — graph edges, writer marks, the press cache — this is what an
+   * id churn cannot move; the id alone would invalidate all of it.
+   */
+  nodeKey?: string
+  /**
    * Identity of the record the answer shows: set for data-carrying presses
    * (row select, submit, search…) and for presses on a record's page — the
    * destination's content then depends on WHICH record, not just the button.
@@ -66,12 +74,15 @@ export interface PressAnswer {
 }
 
 /**
- * What a write mark is kept under: the action id alone. One action keeps
- * one id on every page ("one action, one id"), so a write seen on one page
- * blocks learning it on all of them.
+ * What a write mark is kept under: the action's content fingerprint when the
+ * press carried one, else the action id alone. One action keeps one id on
+ * every page ("one action, one id"), so a write seen on one page blocks
+ * learning it on all of them; the fingerprint keeps that block alive across
+ * an edit that rewrote the button's id (whose content, being the same button,
+ * describes the same action).
  */
-export function writerKey(press: Pick<PressAnswer, 'action'>): string {
-  return press.action
+export function writerKey(press: Pick<PressAnswer, 'action' | 'nodeKey'>): string {
+  return press.nodeKey ?? press.action
 }
 
 /** The pressed node on the current page, and whether it sits inside a Form. */
@@ -146,6 +157,11 @@ export function answerEdge(
     action: press.action,
     label: press.label,
     kind: plain ? 'action' : 'form',
+    // The fingerprint rides along (beyond the id, which stays the graph's
+    // identity) so an id churn still resolves this edge for the same button.
+    ...(press.nodeKey !== undefined && press.nodeKey !== press.action
+      ? { nodeKey: press.nodeKey }
+      : {}),
     ...(plain && pureSwitch && !press.writes && press.learn === landed
       ? { reused: true as const }
       : {})
@@ -338,6 +354,19 @@ export interface PressPlan {
 export function planPress(input: PressInput): PressPlan {
   const { e, pageId, known, nav, plan, edges, recordPages } = input
   const { node, inForm } = nodeContext(input.spec, e.nodeId)
+  // The pressed node's content key, scoped to its page: what edge matching,
+  // writer marks and the press cache carry in place of the raw id, so an
+  // edit turn rewriting node ids does not invalidate every one of them.
+  // Page-scoped: the same button on two pages is two keys, never one's
+  // stale answer for the other. A node off the page keeps its id as key.
+  const pressedPage = input.spec
+    ? (findPage(input.spec, pageId) ?? findPage(input.spec, input.spec.page))
+    : undefined
+  const nodeKey = stableNodeKey(pressedPage, e.nodeId)
+  // The press's latest answer (link or data action): its own id, or the
+  // same-content button after an id churn rewrote it.
+  const pressMatches = (x: GraphEdge): boolean =>
+    x.action === e.nodeId || (x.nodeKey !== undefined && x.nodeKey === nodeKey)
   const fromRecord = recordPages.get(pageId)
   const plainClick = e.event === 'click' && (!e.data || Object.keys(e.data).length === 0)
   const dataKey =
@@ -362,7 +391,7 @@ export function planPress(input: PressInput): PressPlan {
     .find(
       (x) =>
         x.from === pageId &&
-        x.action === e.nodeId &&
+        pressMatches(x) &&
         (x.kind === 'action' || x.kind === 'form') &&
         x.to !== '' &&
         x.to !== pageId
@@ -372,10 +401,13 @@ export function planPress(input: PressInput): PressPlan {
   const opener = isOpenerControl(node, { inForm })
   const declared = opener ? declaredDestination(node, { known, nav, plan }) : null
   // Seen writing once (a data-action answer, or a write sent at all): never
-  // learned, for good.
+  // learned, for good. Either mark spelling counts: the fingerprint (which
+  // an id churn cannot move) or the id as marked while it was still live
+  // (marks written by older builds, and same-id presses on other pages).
   const writes =
     opener &&
-    (observed?.kind === 'form' || Boolean(input.writers?.has(writerKey({ action: e.nodeId }))))
+    (observed?.kind === 'form' ||
+      Boolean(input.writers?.has(nodeKey) || input.writers?.has(e.nodeId)))
   const learnable =
     opener &&
     !writes &&
@@ -393,6 +425,7 @@ export function planPress(input: PressInput): PressPlan {
     action: e.nodeId,
     label: nodeLabel(node, e.nodeId),
     event: e.event,
+    nodeKey,
     ...(dataKey !== undefined ? { dataKey } : {}),
     ...(learnable ? { learn: learnable } : {}),
     ...(opener ? { opener: true as const } : {}),
@@ -406,7 +439,7 @@ export function planPress(input: PressInput): PressPlan {
     // Newest observation first: the latest answer is what the button does now.
     for (let i = edges.length - 1; i >= 0 && !switchTo; i--) {
       const edge = edges[i]
-      if (edge.from !== pageId || edge.action !== e.nodeId) continue
+      if (edge.from !== pageId || !pressMatches(edge)) continue
       if (!canAutoLink(edge, node, pageId, learnable)) continue
       const target = builtTarget(edge.to)
       if (target && !recordPages.has(target)) {

@@ -521,4 +521,31 @@ describe('changedNodeIds', () => {
     const next = spec('leads', [node('a', 0, { totally: 'different' })])
     expect(changedNodeIds(base, next)).toEqual(new Set())
   })
+
+  it('a whole-page id churn glows nothing — the same cells came back renamed', () => {
+    // The bug this replaces: id-matching saw every renumbered cell as new
+    // content and lit the whole page, highlighting the churn rather than
+    // the change.
+    const base = spec('main', [node('a', 0, { rows: 8 }), node('b', 1, { title: 'ok' })])
+    const next = spec('main', [node('x', 0, { rows: 8 }), node('y', 1, { title: 'ok' })])
+    expect(changedNodeIds(base, next)).toEqual(new Set())
+    // A reorder of the churned cells is still nothing: content decides.
+    const swapped = spec('main', [node('y', 1, { title: 'ok' }), node('x', 0, { rows: 8 })])
+    expect(changedNodeIds(base, swapped)).toEqual(new Set())
+  })
+
+  it('glows only the churned cell whose content actually changed', () => {
+    const base = spec('main', [node('a', 0, { rows: 8 }), node('b', 1, { title: 'ok' })])
+    const next = spec('main', [node('x', 0, { rows: 9 }), node('y', 1, { title: 'ok' })])
+    expect(changedNodeIds(base, next)).toEqual(new Set(['x']))
+    // An id-less cell glows under its name-index key, churn included.
+    const bare = (title: string): CardNode => ({
+      name: 'Card',
+      props: { title },
+      grid: { x: 0, y: 1, w: 12, h: 1 }
+    })
+    expect(changedNodeIds(spec('main', [bare('one')]), spec('main', [bare('two')]))).toEqual(
+      new Set(['Card-0'])
+    )
+  })
 })

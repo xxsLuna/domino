@@ -106,12 +106,19 @@ export function editTurnPrompt(pageId: string, known: UiSpec | null): string {
  * (id + event + data) is the same action wherever it sits. An empty payload
  * counts as none, so a predicted click (built with no data) and the real
  * press share one slot.
+ *
+ * `nodeKey` — the pressed node's content fingerprint (stableNodeKey) — takes
+ * the id's place in the key when present: an edit turn that rewrites node
+ * ids keeps the same button's key, so its warm answer replays instead of
+ * billing a re-modelling. Without one (node not on the page, legacy callers)
+ * the key is the bare-id key of older builds.
  */
 export function actionCacheKey(
   e: {
     nodeId: string
     event: string
     data?: Record<string, unknown>
+    nodeKey?: string
   },
   /**
    * The auth state the answer was made in. Replayable keys are partitioned
@@ -122,7 +129,7 @@ export function actionCacheKey(
   loggedIn?: boolean
 ): string {
   const d = e.data && Object.keys(e.data).length > 0 ? e.data : undefined
-  const key = hashContext({ id: e.nodeId, ev: e.event, d })
+  const key = hashContext({ id: e.nodeKey ?? e.nodeId, ev: e.event, d })
   return loggedIn === undefined ? key : `${key}::auth:${loggedIn}`
 }
 

@@ -1,4 +1,5 @@
 import type { CardNode, NavItem, UiSpec } from './spec'
+import { pageStableKeys } from './nodeKey'
 import { resolvePageId } from './pageLinks'
 import type { KeyValueStorage } from './session/prefs'
 import type { DominoFile } from './domino/types'
@@ -24,6 +25,14 @@ export interface GraphEdge {
   to: string
   /** Acting node id (or `nav:<id>`). */
   action: string
+  /**
+   * The acting node's content fingerprint (PressAnswer.nodeKey) when known.
+   * The id stays the graph's identity (storage, [actions], the mermaid view);
+   * this extra key lets the runtime still recognize a recorded answer after
+   * an edit turn rewrote the node's id, and to drop the edge (rather than
+   * trust its `reused`) only when the widget's CONTENT left the page.
+   */
+  nodeKey?: string
   /** Human label: the button text, form title, tab label… */
   label: string
   kind: GraphEdgeKind
@@ -354,8 +363,13 @@ export function upsertEdge(edges: GraphEdge[], edge: GraphEdge): GraphEdge[] {
 export function upsertAnswerEdge(edges: GraphEdge[], edge: GraphEdge): GraphEdge[] {
   const answers = (e: GraphEdge): boolean => e.kind === 'action' || e.kind === 'form'
   if (!answers(edge)) return upsertEdge(edges, edge)
+  // The same button re-observed after an id churn (new id, same content
+  // fingerprint): the new answer replaces the old-id twin, it does not join
+  // it — one button keeps one answer, newest wins.
+  const sameButton = (e: GraphEdge): boolean =>
+    e.action === edge.action || (edge.nodeKey !== undefined && e.nodeKey === edge.nodeKey)
   return [
-    ...edges.filter((e) => !(e.from === edge.from && e.action === edge.action && answers(e))),
+    ...edges.filter((e) => !(e.from === edge.from && answers(e) && sameButton(e))),
     edge
   ]
 }
@@ -363,7 +377,13 @@ export function upsertAnswerEdge(edges: GraphEdge[], edge: GraphEdge): GraphEdge
 /**
  * After a page was edited, edges from it whose widget no longer exists on
  * the edited page are dropped: a removed (or reused) id must not keep
- * steering auto-links and the model's app map. Kept ids keep their edges.
+ * steering auto-links and the model's app map. A widget that survived under
+ * a NEW id — an id churn; the edge's content fingerprint still names a node
+ * on the page — keeps its edge. Kept ids keep their edges.
+ * An edit may have changed what a kept button does: its learned link is
+ * learned again (one turn) instead of trusted, EXCEPT when the edge's
+ * fingerprint still names a node — the button's content is the same cell,
+ * so its learned link still describes what it does.
  */
 export function pruneEdgesForPage(
   edges: GraphEdge[],
@@ -378,11 +398,14 @@ export function pruneEdgesForPage(
     }
   }
   walk(page.layout, 0)
+  const keys = new Set(pageStableKeys(page).values())
+  const contentSurvived = (e: GraphEdge): boolean => e.nodeKey !== undefined && keys.has(e.nodeKey)
   const next = edges
-    .filter((e) => e.from !== page.id || e.kind === 'nav' || ids.has(e.action))
+    .filter((e) => e.from !== page.id || e.kind === 'nav' || ids.has(e.action) || contentSurvived(e))
     // An edit may have changed what a kept button does: its learned link is
-    // learned again (one turn) instead of trusted.
-    .map((e) => (e.from === page.id && e.reused ? unlearned(e) : e))
+    // learned again (one turn) instead of trusted. Content proven identical,
+    // the button still does what was learned.
+    .map((e) => (e.from === page.id && e.reused && !contentSurvived(e) ? unlearned(e) : e))
   return next.length === edges.length && next.every((e, i) => e === edges[i]) ? edges : next
 }
 
