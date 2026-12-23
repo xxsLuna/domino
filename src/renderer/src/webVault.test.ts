@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createWebVault, shouldLockVault, KEY_IDLE_SETTING, type PlainKv } from './webVault'
 
 /** A localStorage stand-in: synchronous, enumerable, records everything. */
@@ -220,6 +220,12 @@ describe('webVault entries (storage audit)', () => {
 })
 
 describe('webVault mutation switch (domino:webkey-store=plain)', () => {
+  // The switch is a TEST-BUILD affordance: only builds compiled with
+  // VITE_WEBKEY_ALLOW_PLAIN=1 honor it. Stub that build flag for these
+  // cases; the unstubbed suite (flag undefined) is the production case.
+  beforeEach(() => vi.stubEnv('VITE_WEBKEY_ALLOW_PLAIN', '1'))
+  afterEach(() => vi.unstubAllEnvs())
+
   it('persists exactly like the old plaintext build', async () => {
     const { kv, store } = fakeKv({ 'domino:webkey-store': 'plain' })
     const vault = createWebVault(kv)
@@ -228,5 +234,31 @@ describe('webVault mutation switch (domino:webkey-store=plain)', () => {
     expect(await vault.storage.get('domino:llm-config')).toBe(CONFIG)
     expect(vault.controls.lock()).toBe(false)
     expect(await vault.consumeMigrationNotice()).toBe(false)
+  })
+
+  it('a production bundle IGNORES the setting — always session-only', async () => {
+    // #118 review R1: a hostile same-origin app sets the localStorage value
+    // but the release build was compiled WITHOUT the flag — it must stay
+    // session-only, never silently downgrade to the old plaintext persist.
+    vi.stubEnv('VITE_WEBKEY_ALLOW_PLAIN', '') // compiled-out: empty, as in prod
+    const { kv, store } = fakeKv({ 'domino:webkey-store': 'plain' })
+    const vault = createWebVault(kv)
+    await vault.storage.set('domino:llm-config', CONFIG)
+    // The apiKey was stripped on the way to storage, exactly like a normal
+    // session vault, despite the localStorage switch asking for plaintext.
+    expect(store.get('domino:llm-config')).not.toContain('sk-super-secret-123')
+    expect(JSON.parse(store.get('domino:llm-config')!).apiKey).toBeUndefined()
+    expect(JSON.parse((await vault.storage.get('domino:llm-config'))!).apiKey).toBe(
+      'sk-super-secret-123'
+    )
+  })
+
+  it('a test build still needs the localStorage value: flag alone is not plaintext', async () => {
+    // The compile flag only UNLOCKS the switch; the runtime value still has
+    // to say plain, so an e2e run that forgets to seed it stays secure.
+    const { kv, store } = fakeKv() // no domino:webkey-store set
+    const vault = createWebVault(kv)
+    await vault.storage.set('domino:llm-config', CONFIG)
+    expect(store.get('domino:llm-config')).not.toContain('sk-super-secret-123')
   })
 })

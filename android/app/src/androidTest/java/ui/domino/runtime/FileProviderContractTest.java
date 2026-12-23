@@ -232,6 +232,40 @@ public class FileProviderContractTest {
     }
 
     @Test
+    public void theExportChmodIsMeasuredThroughThePluginOnTheDevice() throws Exception {
+        // #118-⑤: the 0700/0600 pin is real on hardware, not just mocked in
+        // vitest. The file is written, the modes are LOOSENED with a raw
+        // chmod (so the ambient umask can no longer be what satisfies the
+        // assert), and then the exact call the WebView's secureExport makes
+        // — DominoExportPlugin.securePath — has to put the pins back,
+        // proven by Os.stat. The guard gets one negative: an escape path is
+        // refused outright instead of quietly pinning nothing.
+        File exports = new File(ctx.getFilesDir(), "exports");
+        assertTrue(exports.isDirectory() || exports.mkdirs());
+        File domino = putAt(new File(exports, "ChmodProbe.domino"), "title: chmod");
+        try {
+            android.system.Os.chmod(exports.getAbsolutePath(), 0777);
+            android.system.Os.chmod(domino.getAbsolutePath(), 0666);
+            assertEquals("the loosened modes are what we start from",
+                0666, android.system.Os.stat(domino.getAbsolutePath()).st_mode & 0777);
+            DominoExportPlugin.securePath(ctx, "exports", 0700);
+            DominoExportPlugin.securePath(ctx, "exports/ChmodProbe.domino", 0600);
+            assertEquals("the plugin call pins the dir at 0700",
+                0700, android.system.Os.stat(exports.getAbsolutePath()).st_mode & 0777);
+            assertEquals("the plugin call pins the export at 0600",
+                0600, android.system.Os.stat(domino.getAbsolutePath()).st_mode & 0777);
+            try {
+                DominoExportPlugin.securePath(ctx, "../shared", 0600);
+                fail("a path leaving exports/ must be refused");
+            } catch (IllegalArgumentException expected) {
+                /* the guard's exact refusal, on device */
+            }
+        } finally {
+            domino.delete();
+        }
+    }
+
+    @Test
     public void aFileInTheExternalFilesDirIsNotExposed() throws Exception {
         // The #112 negative half: the fix must NOT answer the regression by
         // widening exposure — the external files dir, where 0.8.1 wrote and

@@ -13,8 +13,10 @@ import { registerPlugin } from '@capacitor/core'
  *   Filesystem plugin has no chmod), so no umask assumption remains;
  * - a startup SWEEP takes whatever a dead session left behind (a share that
  *   died before its own cleanup): everything in exports/ goes except the
- *   single newest regular file, and a symlink goes unconditionally — the
- *   sweep never reads through a link, only through the plugin's own lstat.
+ *   single newest regular file, and a symlink goes unconditionally — every
+ *   entry is probed with lstat BEFORE any directory branching, so a link to
+ *   a directory is deleted as a link and a recursive rmdir never follows
+ *   one into the target's tree.
  *
  * Every path handed to a delete is rebuilt from readdir's `name` under the
  * `exports/` prefix; nothing a listing calls `path` or `uri` is trusted.
@@ -88,14 +90,10 @@ export async function sweepExports(): Promise<SweepReport> {
   const plain: typeof names = []
   for (const entry of names) {
     const path = `${EXPORT_DIR}/${entry.name}`
-    if (entry.type === 'directory') {
-      // Stray subdirectory: plaintext exports hide well inside trees.
-      await Filesystem.rmdir({ path, directory: Directory.Data, recursive: true }).catch(
-        () => undefined
-      )
-      report.deleted.push(entry.name)
-      continue
-    }
+    // The symlink probe runs FIRST for every entry, before any directory
+    // branching: readdir sees a link-to-a-directory as a directory (its
+    // stat follows), and a recursive rmdir through that link would empty
+    // the target's tree — a sweep deletes links, never their contents.
     let symlink: boolean
     try {
       symlink = (await exportPlugin().isSymlink({ path })).symlink
@@ -105,6 +103,14 @@ export async function sweepExports(): Promise<SweepReport> {
     if (symlink) {
       // Deleting a link deletes the link; its target is never followed.
       await Filesystem.deleteFile({ path, directory: Directory.Data }).catch(() => undefined)
+      report.deleted.push(entry.name)
+      continue
+    }
+    if (entry.type === 'directory') {
+      // Stray subdirectory: plaintext exports hide well inside trees.
+      await Filesystem.rmdir({ path, directory: Directory.Data, recursive: true }).catch(
+        () => undefined
+      )
       report.deleted.push(entry.name)
       continue
     }

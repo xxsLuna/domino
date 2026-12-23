@@ -37,7 +37,12 @@ export default defineConfig({
       timeout: 30_000
     },
     {
+      // VITE_WEBKEY_ALLOW_PLAIN=1: the e2e build keeps the plaintext
+      // mutation switch (webVault) so the disk-inspection spec can contrast
+      // the old behavior; a release build of this same command ships without
+      // it and ignores the setting outright.
       command: `npm run build:web && npx vite preview --config vite.web.config.ts --host 127.0.0.1 --port ${PORT} --strictPort`,
+      env: { VITE_WEBKEY_ALLOW_PLAIN: '1' },
       url: ORIGIN,
       reuseExistingServer: !process.env.CI,
       timeout: 180_000

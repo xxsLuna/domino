@@ -13,12 +13,14 @@ import { APP_DOMINO, dismissConsent, login, stats, submitEdit } from './helpers'
  * Cache Storage — not the key, not even its first 8 chars; a reload must
  * demand re-entry; an idle (or manual) wipe must make the next provider call
  * refuse until the key is entered again. And because a test that can only
- * pass proves nothing, the same disk grep RUNS AGAINST A MUTATION BUILD
- * (`domino:webkey-store=plain` swaps the vault for the old plaintext
- * persist) and must FAIL there.
+ * pass proves nothing, the same disk grep RUNS AGAINST THE PLAINTEXT
+ * MUTATION (`domino:webkey-store=plain`), which the e2e build enables via
+ * the VITE_WEBKEY_ALLOW_PLAIN=1 build flag (playwright.config.ts) — a
+ * release build omits it and ignores the value outright (unit-pinned in
+ * webVault.test.ts). The mutation must make the grep FAIL.
  *
- * Runs against the production build (playwright.config.ts: build:web +
- * vite preview) in fresh contexts.
+ * Runs against the production-mode build (build:web + vite preview) in
+ * fresh contexts.
  */
 
 const KEY = 'e2e-webkey-9f3ab7c1-notondisk'
@@ -259,8 +261,8 @@ async function runProfileFlow(
     await context.addInitScript((muted) => {
       localStorage.clear()
       localStorage.setItem('domino:lang', 'ko')
-      // The mutation build: the vault persists exactly like the old
-      // plaintext localStorage version.
+      // The plaintext mutation (e2e build flag VITE_WEBKEY_ALLOW_PLAIN=1):
+      // the vault persists exactly like the old localStorage version.
       if (muted) localStorage.setItem('domino:webkey-store', 'plain')
     }, mutation)
     const page = (await context.newPage()) as Page

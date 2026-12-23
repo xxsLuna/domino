@@ -1,5 +1,6 @@
 package ui.domino.runtime;
 
+import android.content.Context;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
@@ -22,14 +23,17 @@ import java.io.IOException;
  *
  * Every path arrives exports-relative and is checked twice — textually and
  * then again on its canonical form — so no call can reach outside
- * filesDir/exports/, whichever symlink the entry may be.
+ * filesDir/exports/, whichever symlink the entry may be. The core operations
+ * are static (DominoInstallPlugin's pattern) so the instrumented suite can
+ * measure the exact call the WebView makes, on a real device, with a real
+ * filesystem — FileProviderContractTest pins that half.
  */
 @CapacitorPlugin(name = "DominoExport")
 public class DominoExportPlugin extends Plugin {
 
     @PluginMethod
     public void chmod(PluginCall call) {
-        File target = guarded(call);
+        File target = guarded(call.getString("path"));
         if (target == null) {
             call.reject("CHMOD_FAIL:path outside exports/");
             return;
@@ -49,7 +53,7 @@ public class DominoExportPlugin extends Plugin {
 
     @PluginMethod
     public void isSymlink(PluginCall call) {
-        File target = guarded(call);
+        File target = guarded(call.getString("path"));
         if (target == null) {
             call.reject("LINK_FAIL:path outside exports/");
             return;
@@ -66,13 +70,31 @@ public class DominoExportPlugin extends Plugin {
     }
 
     /**
+     * The exports-relative chmod the JS seam (nativeExport.secureExport)
+     * runs, exposed for the device-side measurement. An escape attempt
+     * throws instead of silently skipping: a pin that pinned nothing must
+     * fail the caller that asked for it.
+     */
+    public static void securePath(Context ctx, String path, int mode) throws ErrnoException {
+        File target = guarded(ctx, path);
+        if (target == null) {
+            throw new IllegalArgumentException("path outside exports/: " + path);
+        }
+        Os.chmod(target.getAbsolutePath(), mode);
+    }
+
+    /** The call's path, guarded against this plugin's context. */
+    private File guarded(String raw) {
+        return guarded(getContext(), raw);
+    }
+
+    /**
      * The call's exports-relative `path` resolved inside filesDir/exports/,
      * or null when it is not one: textual rules first (relative, under
      * "exports", no ".."), then the canonical form — a link that resolves
      * out of the tree fails here and never gets chmodded through its target.
      */
-    private File guarded(PluginCall call) {
-        String raw = call.getString("path");
+    private static File guarded(Context ctx, String raw) {
         if (raw == null || raw.startsWith("/") || raw.contains("..")) {
             return null;
         }
@@ -80,7 +102,7 @@ public class DominoExportPlugin extends Plugin {
         if (!isRoot && !raw.startsWith("exports/")) {
             return null;
         }
-        File root = new File(getContext().getFilesDir(), "exports");
+        File root = new File(ctx.getFilesDir(), "exports");
         File target = isRoot ? root : new File(root, raw.substring("exports/".length()));
         try {
             String canonical = target.getCanonicalPath();

@@ -59,11 +59,12 @@ export const DEFAULT_KEY_IDLE_MINUTES = 10
 const MIGRATION_NOTICE = 'domino:key-session-notice'
 
 /**
- * Test-only mutation switch: with `domino:webkey-store=plain` set before the
- * first storage access, the vault persists like the OLD plaintext build —
- * the exact regression the disk-grep test must catch. Real builds never set
- * it; it re-opens the plaintext hole on purpose so the test can prove the
- * check actually fails when the protection is gone.
+ * Test-BUILD-only mutation switch: with `domino:webkey-store=plain` set
+ * before the first storage access, the vault persists like the OLD plaintext
+ * build — the exact regression the disk-grep test must catch. The switch
+ * only exists in builds compiled with VITE_WEBKEY_ALLOW_PLAIN=1 (the e2e
+ * preview): a production bundle ignores the setting outright, so no other
+ * app on the same origin can downgrade secret storage through it.
  */
 const STORE_MODE_SETTING = 'domino:webkey-store'
 
@@ -132,6 +133,25 @@ function withoutApiKey(parsed: Record<string, unknown>): string {
   return JSON.stringify(rest)
 }
 
+/**
+ * Compile-time gate for the plaintext mutation switch: Vite inlines this
+ * env read, so the production bundle folds it to `false` and the switch
+ * stops existing — reading a stranger's localStorage value is not enough
+ * to weaken secret storage. The e2e webServer builds with the flag set.
+ */
+function plainSwitchAllowed(): boolean {
+  return import.meta.env.VITE_WEBKEY_ALLOW_PLAIN === '1'
+}
+
+/** The (test-build-only) localStorage half of the switch. */
+function modeSettingIsPlain(plain: PlainKv): boolean {
+  try {
+    return plain.getItem(STORE_MODE_SETTING) === 'plain'
+  } catch {
+    return false
+  }
+}
+
 export function createWebVault(plain: PlainKv): WebVault {
   /** key → secret. For llm-config keys: the apiKey value itself; for
    * token/sessionvars keys: the whole stored value. */
@@ -142,15 +162,15 @@ export function createWebVault(plain: PlainKv): WebVault {
   let watchTimer: ReturnType<typeof setInterval> | null = null
   let activityHandler: (() => void) | null = null
 
-  // The mutation switch is read once, before anything can read or write:
-  // in plain mode this vault behaves exactly like the old localStorage build.
-  const plainMode = (() => {
-    try {
-      return plain.getItem(STORE_MODE_SETTING) === 'plain'
-    } catch {
-      return false
-    }
-  })()
+  // The mutation switch (the e2e disk-inspection's plaintext contrast) is a
+  // TEST-BUILD affordance, gated at compile time: Vite replaces the env read
+  // inside plainSwitchAllowed(), so a production bundle cannot be talked
+  // into plaintext by ANY localStorage value — another app on the same
+  // origin storing 'plain' changes nothing, which is the whole downgrade
+  // scenario this PR closes. Test builds (playwright.config.ts sets
+  // VITE_WEBKEY_ALLOW_PLAIN=1) keep the switch, and the vault reads it
+  // once, before anything can read or write.
+  const plainMode = plainSwitchAllowed() && modeSettingIsPlain(plain)
 
   const ensureMigrated = (): Promise<void> => {
     if (plainMode) return Promise.resolve()

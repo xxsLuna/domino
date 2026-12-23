@@ -104,6 +104,25 @@ describe('sweepExports (#118-A)', () => {
     }
   })
 
+  it('a symlink that points at a DIRECTORY goes as a link, never as a tree', async () => {
+    // readdir follows the link and reports type 'directory' — if the sweep
+    // branched on that type first, rmdir(recursive) would delete THROUGH
+    // the link. The lstat probe runs first, so only the link itself goes
+    // and the target's contents stay untouched (rmdir never sees the path).
+    mocks.fs.readdir.mockResolvedValue({
+      files: [{ ...file('tree-link', 700), type: 'directory' as const }]
+    })
+    mocks.plugin.isSymlink.mockResolvedValue({ symlink: true })
+    const report = await sweepExports()
+    expect(mocks.fs.deleteFile).toHaveBeenCalledWith({
+      path: 'exports/tree-link',
+      directory: 'DATA'
+    })
+    expect(mocks.fs.rmdir).not.toHaveBeenCalled()
+    expect(report.kept).toBeNull()
+    expect(report.deleted).toEqual(['tree-link'])
+  })
+
   it('drops a symlink unconditionally — even the newest entry, content unread', async () => {
     // The link points at yesterday's world-readable copy; what it contains
     // is none of the sweep's business. isSymlink is the only probe, so the
