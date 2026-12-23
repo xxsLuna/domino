@@ -28,7 +28,8 @@ import java.util.stream.Stream;
  *   16a, pinned where the intent is built.)
  * - 17a (source): the install intent's type is the package-archive
  *   CONSTANT and the plugin never calls getType() to pick it.
- * - 17b: res/xml/file_paths.xml exposes updates/ and nothing else.
+ * - 17b: res/xml/file_paths.xml exposes updates/ and exports/ (#112) and
+ *   nothing else.
  */
 public class SourceContractTest {
 
@@ -92,19 +93,28 @@ public class SourceContractTest {
     }
 
     @Test
-    public void thePathsFileExposesUpdatesAndNothingElse() {
-        // Negative 17b: parse the exposure surface itself. Exactly one
-        // entry, a files-path, pointing at updates/ — no path=".", no
-        // cache/external roots, nothing that could address the marker.
+    public void thePathsFileExposesUpdatesAndExportsAndNothingElse() {
+        // Negative 17b, widened by #112: parse the exposure surface itself.
+        // Exactly two entries, both files-path, pointing at updates/ and
+        // exports/ — the install handoff and the share handoff, the only two
+        // files this app ever lends out. No path=".", no cache roots, no
+        // external roots (adding one for the export is the wrong fix #112
+        // rejects), nothing that could address the marker.
         String xml = read(PATHS_XML).replaceAll("(?s)<!--.*?-->", "");
         long entries = java.util.regex.Pattern
             .compile("<(files-path|external-path|cache-path|external-files-path|external-cache-path|root-path)\\b")
             .matcher(xml).results().count();
-        assertEquals("exactly one exposed path", 1, entries);
-        assertTrue("the one entry is the updates/ files-path",
+        assertEquals("exactly two exposed paths", 2, entries);
+        assertTrue("the install entry is the updates/ files-path",
             xml.contains("<files-path name=\"updates\" path=\"updates/\""));
+        assertTrue("the share entry is the exports/ files-path",
+            xml.contains("<files-path name=\"exports\" path=\"exports/\""));
         assertFalse("no catch-all root", xml.contains("path=\".\""));
         assertTrue("no root-path escape hatch", !xml.contains("root-path"));
+        // The two entries are files-path, so no external/cache root may
+        // appear at all: exposure stays inside filesDir.
+        assertFalse("no external root", xml.contains("external-path"));
+        assertFalse("no cache root", xml.contains("cache-path"));
     }
 
     @Test
