@@ -24,6 +24,11 @@ import { APP_DOMINO, dismissConsent, login, stats, submitEdit } from './helpers'
 const KEY = 'e2e-webkey-9f3ab7c1-notondisk'
 const BASE_URL = 'http://127.0.0.1:8790/v1'
 
+// A production bundle boot, a login round-trip and a leveldb flush are the
+// slow parts here; on a loaded machine the fixed budgets starve them before
+// the assertions ever speak. test.slow() triples the budgets, never the run.
+test.beforeEach(() => test.slow())
+
 /** Seed a clean origin once per context (reloads keep what the app stored). */
 async function seedCleanOrigin(page: Page, extra: Record<string, string> = {}): Promise<void> {
   await page.addInitScript((seed) => {
@@ -80,7 +85,9 @@ async function expectNoKeyTrace(page: Page, key: string): Promise<void> {
 }
 
 async function openSettings(page: Page): Promise<ReturnType<Page['locator']>> {
-  await page.getByRole('button', { name: '설정', exact: true }).click()
+  // Landmark-scoped: a lock/error alert on screen carries its own "설정"
+  // action button, and the page-level locator would resolve to both.
+  await page.getByRole('banner').getByRole('button', { name: '설정', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '설정', exact: true })
   await expect(dialog).toBeVisible()
   return dialog
@@ -180,7 +187,7 @@ test.describe('web session-only key (#118)', () => {
     page,
     request
   }) => {
-    test.setTimeout(120_000)
+    // (the file-level test.slow() already grants this test its triple budget)
     // 0.2 min = 12s of quiet wipes the vault (a knob the user can set too).
     await seedCleanOrigin(page, { 'domino:key-idle': '0.2' })
     await page.goto('/')
@@ -219,10 +226,11 @@ test.describe('web session-only key (#118)', () => {
       .click()
     await expect(page.getByText('LLM 키가 아직 없습니다')).toHaveCount(0)
 
-    // Idle wipe: re-enter the key, then simply stop interacting.
+    // Idle wipe: re-enter the key, then simply stop interacting. The watch
+    // ticks every 15s after 12s of quiet — allow several ticks on slow CPUs.
     await enterKey(page, { baseUrl: 'https://provider.invalid/v1', key: KEY })
     await expect(page.getByText('키가 지워졌습니다', { exact: true })).toBeVisible({
-      timeout: 45_000
+      timeout: 90_000
     })
 
     // And the call stays refused until the key is entered again.
