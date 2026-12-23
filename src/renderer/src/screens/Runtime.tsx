@@ -158,6 +158,7 @@ import {
   upsertAnswerEdge,
   type GraphEdge
 } from '@core/pageGraph'
+import { stableNodeKey } from '@core/nodeKey'
 import { createAdapter, needsApiKey, type ChatMessage, type LLMConfig } from '@core/llm'
 import { effectiveReasoning, nextReasoningLevel } from '@core/llm/reasoning'
 import { sleep } from '@core/llm/retry'
@@ -2758,8 +2759,18 @@ export function Runtime({
           async (c) => {
             if (stop()) return
             clickTriedRef.current.add(c.nodeId)
-            // Exactly the key dispatchToAgent computes for this press.
-            const key = actionCacheKey({ nodeId: c.nodeId, event: 'click' }, loggedInRef.current)
+            // Exactly the key dispatchToAgent computes for this press — the
+            // pressed node's content key included: an edit that renumbers
+            // node ids between now and the press must not split the two
+            // keys (the press would miss this build and bill a fresh turn).
+            const key = actionCacheKey(
+              {
+                nodeId: c.nodeId,
+                event: 'click',
+                nodeKey: stableNodeKey(findPage(known, c.pageId), c.nodeId)
+              },
+              loggedInRef.current
+            )
             if (
               session.cacheGet(key) ||
               screensRef.current?.get(key, schemaHashes()) ||
@@ -3936,12 +3947,17 @@ export function Runtime({
 
       // Page-free key: the same control (id + event + data) is the same action
       // wherever it sits, so every page's copy shares one cache slot — the
-      // prompt's "one action, one id" contract, enforced here. Only presses
-      // that just open a page read it (a submit, a Delete or a press on a
-      // record's page must reach the API every time). A replay switches the
-      // screen like any navigation: it interrupts the running user turn.
+      // prompt's "one action, one id" contract, enforced here. The id slot
+      // carries the pressed node's content key (planPress), so the answer a
+      // churned edit leaves behind is still this press's warm answer. Only
+      // presses that just open a page read it (a submit, a Delete or a press
+      // on a record's page must reach the API every time). A replay switches
+      // the screen like any navigation: it interrupts the running user turn.
       // Partitioned by auth state: a signed-in answer never replays signed out.
-      const cacheKey = actionCacheKey(e, loggedInRef.current)
+      const cacheKey = actionCacheKey(
+        { ...e, nodeKey: plan.answer.nodeKey },
+        loggedInRef.current
+      )
       // A data-free press shows the destination's current (maybe edited)
       // copy; a data press its own record's copy (replayView).
       const plainReplay = plan.answer.dataKey === undefined

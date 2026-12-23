@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { parseDomino } from './domino/parse'
 import type { DominoFile } from './domino/types'
+import { stableNodeKey } from './nodeKey'
 import type { UiSpec } from './spec'
 import {
   observedDests,
@@ -305,6 +306,39 @@ describe('self-loops and data actions', () => {
       expect(pruneEdgesForPage(untouched, page)).toBe(untouched)
     })
 
+    it('an id churn keeps the edges of content-preserved buttons', () => {
+      // The page re-rendered under new ids; only an edge whose CONTENT still
+      // sits on the page survives, and it keeps its learned flag: the button
+      // still does exactly what was learned.
+      const before = {
+        id: 'main',
+        layout: [
+          { name: 'Button', id: 'add-item', props: { text: '품목 추가' } },
+          { name: 'Button', id: 'go', props: { text: 'Go' } }
+        ]
+      }
+      const after = {
+        id: 'main',
+        layout: [
+          { name: 'Button', id: 'item-add', props: { text: '품목 추가' } },
+          { name: 'Button', id: 'go', props: { text: 'Stores' } }
+        ]
+      }
+      const keyed: GraphEdge = { ...learned, nodeKey: stableNodeKey(before, 'add-item') }
+      expect(pruneEdgesForPage([keyed], after)).toEqual([keyed])
+      // `go` came back with new content: its id-keyed edge is kept (it still
+      // points somewhere) but no longer trusted as a learned link.
+      const plainKeyed: GraphEdge = { ...plain, nodeKey: 'main|stale', reused: true }
+      expect(pruneEdgesForPage([plainKeyed], after)).toEqual([
+        (() => {
+          const { reused: _r, ...rest } = plainKeyed
+          return rest
+        })()
+      ])
+      // No fingerprint at all (older build): the churn drops the edge, as before.
+      expect(pruneEdgesForPage([learned], after)).toEqual([])
+    })
+
     it('writer presses survive a restart', async () => {
       const storage = memory()
       expect(await loadWriterPresses(storage, 'd')).toEqual(new Set())
@@ -321,6 +355,17 @@ describe('self-loops and data actions', () => {
     const nav: GraphEdge = { from: 'p', to: 'c', action: 'x', label: 'X', kind: 'nav' }
     const edges = upsertAnswerEdge(upsertAnswerEdge([link, nav], write), write)
     expect(edges).toEqual([nav, write])
+  })
+
+  it('upsertAnswerEdge folds a churned twin by fingerprint, not by a different button', () => {
+    // The same button re-observed under a new id (after an edit's churn): the
+    // new answer replaces the old one — a button keeps one answer.
+    const oldAnswer: GraphEdge = { from: 'p', to: 'a', action: 'x', label: 'X', kind: 'action', nodeKey: 'k' }
+    const newAnswer: GraphEdge = { from: 'p', to: 'a2', action: 'x-2', label: 'X', kind: 'action', nodeKey: 'k' }
+    expect(upsertAnswerEdge([oldAnswer], newAnswer)).toEqual([newAnswer])
+    // A different button (fingerprint differs) keeps its own answer.
+    const other: GraphEdge = { from: 'p', to: 'z', action: 'y', label: 'Y', kind: 'action', nodeKey: 'other' }
+    expect(upsertAnswerEdge([oldAnswer], other)).toEqual([oldAnswer, other])
   })
 
   it('pruneEdgesForPage drops edges whose widget left the edited page', () => {

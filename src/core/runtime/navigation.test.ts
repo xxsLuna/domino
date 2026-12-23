@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { GraphEdge } from '../pageGraph'
+import { stableNodeKey } from '../nodeKey'
 import { SessionStore } from '../session/session'
-import type { UiSpec } from '../spec'
+import type { CardNode, UiSpec } from '../spec'
 import {
   adoptDeclaredId,
   alignHistoryWithView,
@@ -801,5 +802,103 @@ describe('keepCanonicalPage', () => {
     expect(kept.pages.find((p) => p.id === 'order-detail')?.name).toBe('Edited')
     expect(keepCanonicalPage(shown, edited, undefined)).toBe(shown)
     expect(keepCanonicalPage(shown, null, 'order-detail')).toBe(shown)
+  })
+})
+
+describe('an id churn (an edit turn rewrites every node id)', () => {
+  const list = known.pages[0]
+  // The edit's re-render: same cells, same content, every id re-drawn.
+  const churn = (spec: UiSpec, renames: Record<string, string>): UiSpec => {
+    const walk = (nodes: CardNode[]): CardNode[] =>
+      nodes.map((n) => ({
+        ...n,
+        ...(n.id !== undefined && renames[n.id] ? { id: renames[n.id] } : {}),
+        ...(n.children ? { children: walk(n.children) } : {})
+      }))
+    return { ...spec, pages: spec.pages.map((p) => ({ ...p, layout: walk(p.layout) })) }
+  }
+
+  it('the pressed node keeps its content key in the answer', () => {
+    const p = planPress(base({ e: { event: 'click', nodeId: 'stats' } }))
+    expect(p.answer.nodeKey).toBe(stableNodeKey(list, 'stats'))
+    const churned = churn(known, { stats: 's2' })
+    const q = planPress(
+      base({ e: { event: 'click', nodeId: 's2' }, spec: churned, known: churned })
+    )
+    expect(q.answer.nodeKey).toBe(p.answer.nodeKey)
+  })
+
+  it('a learned link survives the churn, and answerEdge carries the key', () => {
+    const p = planPress(base({ e: { event: 'click', nodeId: 'stats' } }))
+    const edge = answerEdge(p.answer, 'stats', false)
+    expect(edge).toMatchObject({ from: 'list', to: 'stats', kind: 'action' })
+    expect(edge?.nodeKey).toBe(stableNodeKey(list, 'stats'))
+    const churned = churn(known, { stats: 's2' })
+    const q = planPress(
+      base({
+        e: { event: 'click', nodeId: 's2' },
+        spec: churned,
+        known: churned,
+        edges: [edge!]
+      })
+    )
+    // The same button under a new id is still the press this edge answers.
+    expect(q.switchTo).toBe('stats')
+    expect(q.guidedTo).toBe('stats')
+  })
+
+  it('a press off the page keys by its id, and its edge stays id-keyed', () => {
+    const p = planPress(base({ e: { event: 'click', nodeId: 'ghost' } }))
+    expect(p.answer.nodeKey).toBe('ghost')
+    expect(answerEdge(p.answer, 'stats', false)).not.toHaveProperty('nodeKey')
+  })
+
+  it('writer marks survive the churn; a legacy id mark only while the id lives', () => {
+    const p = planPress(base({ e: { event: 'click', nodeId: 'cta' } })) // "Start" opens
+    expect(p.answer.opener).toBe(true)
+    const churned = churn(known, { cta: 'cta-9' })
+    const pressChurned = (writers: ReadonlySet<string>): ReturnType<typeof planPress> =>
+      planPress(
+        base({
+          e: { event: 'click', nodeId: 'cta-9' },
+          spec: churned,
+          known: churned,
+          writers
+        })
+      )
+    // A mark kept under the fingerprint (markWriter's writerKey): churn-proof.
+    expect(pressChurned(new Set([writerKey(p.answer)])).answer.writes).toBe(true)
+    // A legacy mark under the live id still blocks while the id lives…
+    expect(
+      planPress(base({ e: { event: 'click', nodeId: 'cta' }, writers: new Set(['cta']) })).answer
+        .writes
+    ).toBe(true)
+    // …and after the churn it falls to re-learning (one turn), never wrong trust.
+    expect(pressChurned(new Set(['cta'])).answer.writes).toBeUndefined()
+  })
+
+  it('churn plus a relabel moves the key, so a stale edge matches nothing', () => {
+    const p = planPress(base({ e: { event: 'click', nodeId: 'stats' } }))
+    const edge = answerEdge(p.answer, 'stats', false)!
+    // Same id re-drawn AND its text edited: a different button wearing the key.
+    const relabeled = churn(known, { stats: 's2' })
+    relabeled.pages[0] = {
+      ...relabeled.pages[0],
+      layout: relabeled.pages[0].layout.map((n) =>
+        n.id === 's2' ? { ...n, props: { text: 'Dashboard' } } : n
+      )
+    }
+    const q = planPress(
+      base({
+        e: { event: 'click', nodeId: 's2' },
+        spec: relabeled,
+        known: relabeled,
+        edges: [edge]
+      })
+    )
+    expect(q.switchTo).toBeNull()
+    expect(q.guidedTo).toBeNull()
+    // The new answer records the NEW content key — the old edge is history.
+    expect(answerEdge(q.answer, 'new', false)?.nodeKey).toBe(stableNodeKey(relabeled.pages[0], 's2'))
   })
 })

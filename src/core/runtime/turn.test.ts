@@ -111,6 +111,25 @@ describe('actionCacheKey', () => {
       actionCacheKey({ nodeId: 'b', event: 'click' })
     )
   })
+
+  it('keys by the content fingerprint when one is given (churn-stable)', () => {
+    // The same button under two ids (an edit turn rewrote them) is one key…
+    const k = 'home|abc123'
+    expect(actionCacheKey({ nodeId: 'x', event: 'click', nodeKey: k })).toBe(
+      actionCacheKey({ nodeId: 'y', event: 'click', nodeKey: k })
+    )
+    // …a different fingerprint is a different key (never a stale-warm hit)…
+    expect(actionCacheKey({ nodeId: 'x', event: 'click', nodeKey: k })).not.toBe(
+      actionCacheKey({ nodeId: 'x', event: 'click', nodeKey: 'home|def456' })
+    )
+    // …and without one the legacy id key stands, auth partitioning intact.
+    expect(actionCacheKey({ nodeId: 'b', event: 'click', nodeKey: k })).not.toBe(
+      actionCacheKey({ nodeId: 'b', event: 'click' })
+    )
+    expect(actionCacheKey({ nodeId: 'x', event: 'click', nodeKey: k }, true)).toBe(
+      `${actionCacheKey({ nodeId: 'y', event: 'click', nodeKey: k })}::auth:true`
+    )
+  })
 })
 
 describe('usage accounting', () => {

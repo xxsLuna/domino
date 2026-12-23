@@ -1,3 +1,4 @@
+import { nodeFingerprint } from '../nodeKey'
 import type { CardNode, PageSpec, UiSpec } from '../spec'
 
 /**
@@ -27,6 +28,15 @@ const pageOf = (spec: UiSpec): PageSpec | undefined =>
  * keys (`id ?? name-index`); a child change marks its parent cell whole;
  * deletions don't highlight (nothing left to point at), and a different page
  * is always an empty set (nothing comparable).
+ *
+ * Cells are matched by CONTENT, not by id: an incoming cell is unchanged
+ * when it repeats an old cell's content fingerprint (node ids stripped — a
+ * churned re-render of a cell is the same cell, and glowing the whole page
+ * for a churn that changed nothing would highlight the churn, not the
+ * change). Equal cells consume old cells in layout order, so duplicates pair
+ * like-for-like; a reorder of distinct cells is not a change. Only an
+ * incoming cell no old cell matches — new content, or a cell whose content
+ * moved out — glows, under its NEW key.
  */
 export function changedNodeIds(base: UiSpec, next: UiSpec): Set<string> {
   const changed = new Set<string>()
@@ -34,11 +44,12 @@ export function changedNodeIds(base: UiSpec, next: UiSpec): Set<string> {
   const after = pageOf(next)
   if (!prev || !after) return changed
   const keyOf = (n: CardNode, i: number): string => n.id ?? `${n.name}-${i}`
-  const before = new Map(prev.layout.map((n, i) => [keyOf(n, i), n]))
+  const left = prev.layout.map((n) => nodeFingerprint(n))
   after.layout.forEach((n, i) => {
-    const key = keyOf(n, i)
-    const old = before.get(key)
-    if (!old || JSON.stringify(old) !== JSON.stringify(n)) changed.add(key)
+    const at = left.indexOf(nodeFingerprint(n))
+    if (at >= 0) left.splice(at, 1)
+    // Same cell came back — id churn or not, nothing about it changed.
+    else changed.add(keyOf(n, i))
   })
   return changed
 }
@@ -93,8 +104,9 @@ export function streamView(current: UiSpec | null, preview: UiSpec): StreamView 
   // same placement — both sides carrying a grid must agree on it, and a node
   // with a grid never takes a grid-less slot or the other way round.
   // (Id-keyed side effects — the action cache in core/runtime/turn.ts,
-  // learned links, press marks, the edit highlight — stay stale across a
-  // churn; tracked separately.)
+  // learned links, press marks, the edit highlight — follow the node's
+  // content fingerprint (stableNodeKey) instead of its id, so a churn like
+  // this one no longer invalidates them; see core/nodeKey.ts.)
   const slots = new Map<string, number[]>() // prev slots per name, in order
   prev.layout.forEach((n, i) => {
     const at = slots.get(n.name)
