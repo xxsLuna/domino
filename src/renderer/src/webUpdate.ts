@@ -71,7 +71,24 @@ export interface WebUpdateMonitor {
   dismiss(): void
 }
 
-export function createWebUpdateMonitor(env: WebUpdateEnv): WebUpdateMonitor {
+/**
+ * The notice is DERIVED, not latched: visible = a worker currently waits on
+ * the registration, this page is controlled by the old one, nobody dismissed
+ * it, and this surface shows notices at all. Every event that can change
+ * those facts (a watched worker's `statechange` — installed, activating,
+ * redundant — and a `controllerchange`) recomputes it, so a worker that
+ * another tab already skipped leaves the banner by itself and the reload
+ * button can never sit dead on a notice nobody can act on.
+ *
+ * `onNotify` (optional) lets the page-level singleton route changes into its
+ * own subscriber set — the component may subscribe BEFORE the monitor exists
+ * (it mounts while the page still loads), so the set lives in the module and
+ * the monitor only reports "something changed" here.
+ */
+export function createWebUpdateMonitor(
+  env: WebUpdateEnv,
+  onNotify?: () => void
+): WebUpdateMonitor {
   const listeners = new Set<() => void>()
   const watched = new Set<SwWorkerLike>()
   let reg: SwRegistrationLike | null = null
@@ -79,9 +96,11 @@ export function createWebUpdateMonitor(env: WebUpdateEnv): WebUpdateMonitor {
   let dismissed = false
   let reloadArmed = false
   let reloaded = false
+  let starting: Promise<void> | null = null
 
-  const notify = (): void => {
+  const emit = (): void => {
     for (const listener of [...listeners]) listener()
+    onNotify?.()
   }
 
   const skipWaiting = (worker: SwWorkerLike): void => {
@@ -92,19 +111,19 @@ export function createWebUpdateMonitor(env: WebUpdateEnv): WebUpdateMonitor {
     }
   }
 
-  /** React to a worker that has finished installing (= is waiting). */
-  const onInstalled = (worker: SwWorkerLike): void => {
-    if (env.mode === 'auto') {
-      skipWaiting(worker)
-      return
-    }
+  const derive = (): void => {
     // The banner claims "you are running an older build", and that is only
-    // true of a page the old worker is CONTROLLING: an uncontrolled page got
-    // its shell straight from the network and is already fresh (this is also
-    // the first-visit case, where no notice would mean anything).
-    if (env.container()?.controller && !dismissed) {
-      visible = true
-      notify()
+    // true while a worker waits behind this page AND the old worker still
+    // CONTROLS it: an uncontrolled page got its shell straight from the
+    // network and is already fresh (the first-visit case).
+    const next =
+      env.mode === 'notice' &&
+      !dismissed &&
+      reg?.waiting != null &&
+      env.container()?.controller != null
+    if (next !== visible) {
+      visible = next
+      emit()
     }
   }
 
@@ -112,33 +131,46 @@ export function createWebUpdateMonitor(env: WebUpdateEnv): WebUpdateMonitor {
     if (!worker || watched.has(worker)) return
     watched.add(worker)
     const onChange = (): void => {
-      // 'installed' covers the waiting phase too: a worker in `installed`
-      // state with an existing active worker never activates on its own.
-      if (worker.state === 'installed') onInstalled(worker)
+      // 'installed' covers the waiting phase: a worker installed behind an
+      // active one never activates on its own. Auto mode keeps the shells'
+      // old skipWaiting-on-install behavior by skipping it on sight.
+      if (worker.state === 'installed' && env.mode === 'auto') skipWaiting(worker)
+      // installed → the notice may appear; activating/redundant → it must
+      // disappear, whoever caused the takeover (this tab or another one).
+      derive()
     }
     worker.addEventListener('statechange', onChange)
     onChange()
   }
 
+  const doStart = async (): Promise<void> => {
+    const container = env.container()
+    if (!container) return
+    try {
+      reg = await env.register()
+    } catch {
+      reg = null
+    }
+    if (!reg) return
+    // A worker may already be installed/waiting from an earlier check, and
+    // one may be mid-install from a previous page load.
+    watch(reg.installing)
+    watch(reg.waiting)
+    reg.addEventListener('updatefound', () => watch(reg?.installing ?? null))
+    // A takeover seen from this tab (our skip landing, or another tab's)
+    // changes the facts the notice derives from.
+    container.addEventListener('controllerchange', derive)
+    // Re-check when the user comes back to the tab: a long-lived session
+    // learns about a deploy at the next focus, not at the next restart.
+    env.onVisible(() => {
+      void reg?.update().catch(() => undefined)
+    })
+  }
+
   return {
-    async start(): Promise<void> {
-      if (!env.container()) return
-      try {
-        reg = await env.register()
-      } catch {
-        reg = null
-      }
-      if (!reg) return
-      // A worker may already be installed/waiting from an earlier check, and
-      // one may be mid-install from a previous page load.
-      watch(reg.installing)
-      watch(reg.waiting)
-      reg.addEventListener('updatefound', () => watch(reg?.installing ?? null))
-      // Re-check when the user comes back to the tab: a long-lived session
-      // learns about a deploy at the next focus, not at the next restart.
-      env.onVisible(() => {
-        void reg?.update().catch(() => undefined)
-      })
+    start() {
+      starting ??= doStart()
+      return starting
     },
     subscribe(listener) {
       listeners.add(listener)
@@ -166,9 +198,8 @@ export function createWebUpdateMonitor(env: WebUpdateEnv): WebUpdateMonitor {
       skipWaiting(waiting)
     },
     dismiss() {
-      visible = false
       dismissed = true
-      notify()
+      derive()
     }
   }
 }
@@ -178,20 +209,37 @@ export function createWebUpdateMonitor(env: WebUpdateEnv): WebUpdateMonitor {
 let monitor: WebUpdateMonitor | null = null
 
 /**
+ * The subscriber set lives in the module, not in the monitor: the notice
+ * component mounts (and subscribes through `useSyncExternalStore`) while the
+ * page is still loading, and the monitor is only built on the `load` event.
+ * A listener registered before the monitor must still hear the first
+ * notify, so the set outlives the monitor's absence and the monitor forwards
+ * its changes into it through `onNotify`.
+ */
+const listeners = new Set<() => void>()
+
+/**
  * Wire the notice to the real container (main.tsx, production web builds
  * only). The registration is passed in rather than done here so the shell
- * keeps ownership of where `sw.js` lives.
+ * keeps ownership of where `sw.js` lives. Idempotent per env (the monitor's
+ * start runs once); returns the monitor so callers/tests can await it.
  */
-export function watchWebUpdate(env: WebUpdateEnv): void {
-  monitor = createWebUpdateMonitor(env)
+export function watchWebUpdate(env: WebUpdateEnv): WebUpdateMonitor {
+  monitor = createWebUpdateMonitor(env, () => {
+    for (const listener of [...listeners]) listener()
+  })
   void monitor.start().catch(() => undefined)
+  return monitor
 }
 
 export function subscribeWebUpdateNotice(listener: () => void): () => void {
-  if (!monitor) return () => undefined
-  return monitor.subscribe(listener)
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
 }
 
+/** Stable snapshot without a monitor (dev, no SW support, failed wiring). */
 export function webUpdateNoticeVisible(): boolean {
   return monitor?.isVisible() ?? false
 }

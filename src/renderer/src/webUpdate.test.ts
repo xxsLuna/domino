@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
   createWebUpdateMonitor,
+  subscribeWebUpdateNotice,
+  watchWebUpdate,
+  webUpdateNoticeVisible,
   type SwRegistrationLike,
   type WebUpdateEnv,
   type WebUpdateMode
@@ -20,6 +23,9 @@ class FakeWorker {
   messages: unknown[] = []
   private listeners: Array<() => void> = []
 
+  /** Owner registration: fireState mirrors what the platform does to it. */
+  constructor(private owner?: FakeRegistration) {}
+
   postMessage(message: unknown): void {
     this.messages.push(message)
   }
@@ -29,6 +35,16 @@ class FakeWorker {
   /** Move to a state and notify statechange listeners, like the platform does. */
   fireState(next: string): void {
     this.state = next
+    if (this.owner) {
+      if (next === 'installed') {
+        // An installed worker behind an active one BECOMES registration.waiting.
+        this.owner.installing = null
+        this.owner.waiting = this
+      } else if (this.owner.waiting === this) {
+        // activated/activating/redundant: it is no longer the waiting worker.
+        this.owner.waiting = null
+      }
+    }
     for (const cb of [...this.listeners]) cb()
   }
 }
@@ -112,7 +128,7 @@ describe('web update notice', () => {
     expect(monitor.isVisible()).toBe(false)
 
     // A deploy arrives but is still installing: nothing to announce yet.
-    reg.installing = new FakeWorker()
+    reg.installing = new FakeWorker(reg)
     reg.installing.fireState('installing')
     reg.emit('updatefound')
     expect(monitor.isVisible()).toBe(false)
@@ -120,7 +136,7 @@ describe('web update notice', () => {
 
   it('a worker already waiting at start: the notice shows', async () => {
     const reg = new FakeRegistration()
-    reg.waiting = new FakeWorker()
+    reg.waiting = new FakeWorker(reg)
     const monitor = createWebUpdateMonitor(
       makeEnv({ container: new FakeContainer(new FakeWorker()), registration: reg }).env
     )
@@ -136,7 +152,7 @@ describe('web update notice', () => {
     expect(monitor.isVisible()).toBe(false)
 
     // The deploy finishes installing → it waits behind the running app.
-    reg.installing = new FakeWorker()
+    reg.installing = new FakeWorker(reg)
     reg.installing.state = 'installing'
     reg.emit('updatefound')
     expect(monitor.isVisible()).toBe(false)
@@ -150,7 +166,7 @@ describe('web update notice', () => {
       makeEnv({ container: new FakeContainer(null), registration: reg }).env
     )
     await monitor.start()
-    reg.installing = new FakeWorker()
+    reg.installing = new FakeWorker(reg)
     reg.installing.state = 'installing'
     reg.emit('updatefound')
     reg.installing.fireState('installed')
@@ -160,7 +176,7 @@ describe('web update notice', () => {
 
   it('reload: SKIP_WAITING to the waiting worker, then exactly one reload on takeover', async () => {
     const reg = new FakeRegistration()
-    const waiting = new FakeWorker()
+    const waiting = new FakeWorker(reg)
     reg.waiting = waiting
     const container = new FakeContainer(new FakeWorker())
     const harness = makeEnv({ container, registration: reg })
@@ -180,7 +196,7 @@ describe('web update notice', () => {
 
   it('dismissed: quiet for this session, and a later worker does not re-prompt', async () => {
     const reg = new FakeRegistration()
-    reg.waiting = new FakeWorker()
+    reg.waiting = new FakeWorker(reg)
     const monitor = createWebUpdateMonitor(
       makeEnv({ container: new FakeContainer(new FakeWorker()), registration: reg }).env
     )
@@ -188,7 +204,7 @@ describe('web update notice', () => {
     monitor.dismiss()
     expect(monitor.isVisible()).toBe(false)
 
-    reg.waiting = new FakeWorker()
+    reg.waiting = new FakeWorker(reg)
     reg.installing = reg.waiting
     reg.emit('updatefound')
     reg.installing.fireState('installed')
@@ -200,7 +216,7 @@ describe('web update notice', () => {
 
   it('auto mode (desktop/phone shells): no notice, the waiting worker is skipped on sight', async () => {
     const reg = new FakeRegistration()
-    const waiting = new FakeWorker()
+    const waiting = new FakeWorker(reg)
     reg.waiting = waiting
     const monitor = createWebUpdateMonitor(
       makeEnv({
@@ -243,5 +259,59 @@ describe('web update notice', () => {
     monitor.apply()
     monitor.dismiss()
     expect(harness.reloads).toBe(0)
+  })
+
+  it('a worker that vanished behind our back (another tab skipped it): the notice retires itself', async () => {
+    const reg = new FakeRegistration()
+    const waiting = new FakeWorker(reg)
+    reg.waiting = waiting
+    let notifies = 0
+    const monitor = createWebUpdateMonitor(
+      makeEnv({ container: new FakeContainer(new FakeWorker()), registration: reg }).env,
+      () => notifies++
+    )
+    await monitor.start()
+    expect(monitor.isVisible()).toBe(true)
+    expect(notifies).toBe(1)
+
+    // Another tab posts SKIP_WAITING: from here the worker goes redundant
+    // and registration.waiting clears. The derived notice must follow suit
+    // — no banner left whose reload button is a permanent no-op.
+    waiting.fireState('redundant')
+    expect(reg.waiting).toBeNull()
+    expect(monitor.isVisible()).toBe(false)
+    expect(notifies).toBe(2)
+    monitor.apply()
+    expect(waiting.messages).toEqual([])
+  })
+})
+
+/*
+ * The subscription order the page actually has: the component mounts (and
+ * subscribes through the module) while the page still loads, and the monitor
+ * is only built on the `load` event. The pre-monitor listener must still
+ * hear the first notify — otherwise banner display rides on unrelated
+ * re-renders instead of the state change itself.
+ */
+describe('notice subscription before the monitor exists', () => {
+  it('a listener subscribed before watchWebUpdate hears the first notify exactly once', async () => {
+    const seen: boolean[] = []
+    const off = subscribeWebUpdateNotice(() => seen.push(webUpdateNoticeVisible()))
+
+    // A stable snapshot while no monitor exists yet (this is what keeps
+    // useSyncExternalStore quiet, not a missing subscription).
+    expect(webUpdateNoticeVisible()).toBe(false)
+
+    const reg = new FakeRegistration()
+    reg.waiting = new FakeWorker(reg)
+    const monitor = watchWebUpdate(
+      makeEnv({ container: new FakeContainer(new FakeWorker()), registration: reg }).env
+    )
+    await monitor.start()
+
+    expect(webUpdateNoticeVisible()).toBe(true)
+    // The state change itself woke the subscriber — exactly one notify.
+    expect(seen).toEqual([true])
+    off()
   })
 })
