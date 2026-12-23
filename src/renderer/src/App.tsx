@@ -16,7 +16,13 @@ import type { LLMConfig } from '@core/llm'
 import { DominoLoadError, loadAndParse, type LoadedDomino } from './loadDomino'
 import type { BannerError } from './llmError'
 import { useBackHandler } from './backStack'
-import { getStorage, isNativeMobile, syncSystemBars } from './platform'
+import {
+  consumeWebKeyMigrationNotice,
+  getStorage,
+  isNativeMobile,
+  onWebKeyLocked,
+  syncSystemBars
+} from './platform'
 import { OpenConsentGate } from './openConsentUi'
 import { useFileDrop } from './useFileDrop'
 import { useSystemTheme } from './useSystemTheme'
@@ -40,6 +46,11 @@ export function App(): React.JSX.Element {
   const [makerOpen, setMakerOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [loadError, setLoadError] = useState<BannerError | null>(null)
+  // Web (#118): one-time "your saved key moved to session memory" notice,
+  // and the line shown whenever the vault is wiped (idle or manual) until
+  // the key is re-entered. Off web both stay false — nothing wipes there.
+  const [keyMigrated, setKeyMigrated] = useState(false)
+  const [keyLocked, setKeyLocked] = useState(false)
   // A domino may run on its own provider/model (kept next to, never inside,
   // the .domino file). The open domino's override wins over the global one.
   const [dominoLlm, setDominoLlm] = useState<LLMConfig | null>(null)
@@ -68,6 +79,29 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     refreshDominoLlm()
   }, [refreshDominoLlm])
+
+  // Web (#118): the first boot on this build moved any plaintext key out of
+  // storage — tell the user once that a reload now means re-entering it.
+  useEffect(() => {
+    void consumeWebKeyMigrationNotice().then((seen) => {
+      if (seen) setKeyMigrated(true)
+    })
+  }, [])
+
+  // A vault wipe (idle timeout or the Settings button) drops the in-memory
+  // key: re-read the config (now key-less) so every provider path sees the
+  // missing key and refuses the next call until it is entered again.
+  useEffect(
+    () =>
+      onWebKeyLocked(() => {
+        setKeyLocked(true)
+        void loadLlmConfig(storage)
+          .then(setConfig)
+          .catch(() => undefined)
+        refreshDominoLlm()
+      }),
+    [storage, refreshDominoLlm]
+  )
 
   // Explicit domino theme wins; theme=auto (and the shell screens) follow the OS.
   const effectiveTheme =
@@ -195,6 +229,27 @@ export function App(): React.JSX.Element {
 
   return (
     <div className="app">
+      {keyMigrated || keyLocked ? (
+        <div className="mx-auto flex w-full max-w-[760px] flex-col gap-2 px-4 pt-4">
+          {keyMigrated ? (
+            <Alert
+              variant="warning"
+              title={t('app.keyMigratedTitle')}
+              message={t('app.keyMigrated')}
+              onClose={() => setKeyMigrated(false)}
+            />
+          ) : null}
+          {keyLocked ? (
+            <Alert
+              variant="warning"
+              title={t('app.keyLockedTitle')}
+              message={t('app.keyLocked')}
+              action={{ label: t('common.settings'), onPress: () => setSettingsOpen(true) }}
+              onClose={() => setKeyLocked(false)}
+            />
+          ) : null}
+        </div>
+      ) : null}
       {loaded ? (
         <Runtime
           key={openSeq}
@@ -238,7 +293,11 @@ export function App(): React.JSX.Element {
           openConsent={loaded?.openConsent ?? null}
           consentSource={loaded?.source ?? null}
           updateCheck={canCheckUpdate ? runUpdateCheck : undefined}
-          onSaved={(next) => setConfig(next)}
+          onSaved={(next) => {
+            setConfig(next)
+            // A fresh save IS the re-entry the lock notice asks for.
+            setKeyLocked(false)
+          }}
           onDominoChanged={refreshDominoLlm}
           onConsentAllowed={allowOpenConsent}
           onClose={() => setSettingsOpen(false)}

@@ -75,8 +75,7 @@ test.describe('turn UX affordances', () => {
         JSON.stringify({
           provider: 'chat_completions',
           baseUrl: 'http://127.0.0.1:9/v1',
-          model: 'mock',
-          apiKey: 'e2e-key'
+          model: 'mock'
         })
       )
       localStorage.setItem('domino:lang', 'ko')

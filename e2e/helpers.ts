@@ -60,6 +60,13 @@ export async function waitForQuietStats(
  * Every page starts from a clean origin with the chat endpoint pinned to the
  * mock: without this the saved BYOK provider (or its absence) makes turns hit
  * a real API and the run non-deterministic.
+ *
+ * The config is seeded WITHOUT an apiKey on purpose. The web build never
+ * leaves a key in localStorage anyway (#118), and the mock endpoint is a
+ * loopback URL — no key is needed to spend a turn against it. Seeding a key
+ * would make every spec a migration test: the boot notice banner would push
+ * the layout around, and the key would die on the first reload regardless.
+ * The plaintext-migration path is exercised head-on by webkey.spec.ts.
  */
 export async function seedMockLlm(page: Page): Promise<void> {
   await page.addInitScript(() => {
@@ -72,8 +79,7 @@ export async function seedMockLlm(page: Page): Promise<void> {
         JSON.stringify({
           provider: 'chat_completions',
           baseUrl: 'http://127.0.0.1:8790/v1',
-          model: 'mock',
-          apiKey: 'e2e-key'
+          model: 'mock'
         })
       )
       // The suite's labels are Korean; pin the UI language so every spec

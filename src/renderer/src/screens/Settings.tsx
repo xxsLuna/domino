@@ -54,7 +54,13 @@ import { ErrorDetails } from '@core/ui/components'
 import { Icon } from '@core/ui/icons'
 import { ModalDialog } from '../dialogModal'
 import type { BannerError } from '../llmError'
-import { getKeyStorageStatus, getStorage, isElectron, type KeyStorageStatus } from '../platform'
+import {
+  getKeyStorageStatus,
+  getStorage,
+  getWebKeyControls,
+  isElectron,
+  type KeyStorageStatus
+} from '../platform'
 import { t, useI18n, LANGUAGES, type LangPref } from '../i18n'
 import type { MessageKey } from '../i18nMessages'
 
@@ -269,9 +275,24 @@ export function Settings({
     openConsent?.externalDeclared === true && consentSource !== null && consentSource !== undefined
   const meta = PROVIDER_META[draft.provider]
   const { pref, setPref } = useI18n()
+  // Web (#118): the session-key controls — null on desktop/Android, where
+  // secrets sit in the keyring/Keystore and this whole section is moot.
+  const webKeys = getWebKeyControls()
+  const [keyIdle, setKeyIdle] = useState(0)
+
+  // A wipe while this dialog is open: the draft's key line reads empty
+  // again, exactly like the stored config the app now holds.
+  useEffect(() => {
+    if (!webKeys) return
+    return webKeys.onLocked(() => {
+      setDraft((d) => ({ ...d, apiKey: '' }))
+      setSaved(false)
+    })
+  }, [webKeys])
 
   useEffect(() => {
     const storage = getStorage()
+    setKeyIdle(webKeys?.idleMinutes() ?? 0)
     void (async () => {
       setTokenWarn(await loadTokenWarn(storage))
       setAudit(await readStorageAudit(storage))
@@ -609,6 +630,36 @@ export function Settings({
                   <p className="ps-4 text-[11px] break-all text-muted">{shownResult.detail}</p>
                 </div>
               )
+            ) : null}
+
+            {/* Web only (#118): keys are session memory here — no "remember
+                on this device" opt-in until a wrapped store exists (P1), so
+                the honest controls are the idle wipe and a manual one. */}
+            {webKeys ? (
+              <section aria-label={t('set.webKeyTitle')} className="storage-section">
+                <h4 className="storage-heading">{t('set.webKeyTitle')}</h4>
+                <p className="text-xs text-muted">{t('set.webKeyNote')}</p>
+                <TextField
+                  value={String(keyIdle)}
+                  onChange={(v) => {
+                    const n = Number(v)
+                    if (Number.isFinite(n) && n >= 0) {
+                      setKeyIdle(n)
+                      webKeys.setIdleMinutes(n)
+                    }
+                  }}
+                  fullWidth
+                >
+                  <Label>{t('set.keyIdle')}</Label>
+                  <Input type="number" min={0} step={1} />
+                  <Description>{t('set.keyIdleNote')}</Description>
+                </TextField>
+                <div className="flex justify-end">
+                  <Button size="sm" variant="secondary" onPress={() => webKeys.lock()}>
+                    {t('set.keyLock')}
+                  </Button>
+                </div>
+              </section>
             ) : null}
 
             <Select value={pref} onChange={(key) => key && setPref(key as LangPref)} fullWidth>

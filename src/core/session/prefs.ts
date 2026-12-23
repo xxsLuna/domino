@@ -7,7 +7,10 @@ import { hashContext } from './session'
 /**
  * Preferences persisted through a platform KeyValueStorage
  * (Electron: safeStorage-secured file — or session-only memory while the OS
- * keyring is unavailable; Web/Android: localStorage / Keystore).
+ * keyring is unavailable; Android: Keystore; Web: localStorage for
+ * non-secrets, while values that can carry a secret — the apiKey field of
+ * the LLM configs, tokens, session vars — are kept in the tab's memory only,
+ * see renderer/src/webVault.ts).
  */
 
 export interface KeyValueStorage {
