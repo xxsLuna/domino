@@ -33,6 +33,7 @@ import { Maker } from './screens/Maker'
 import { Settings } from './screens/Settings'
 import { Toast } from '@heroui/react'
 import { UpdateDialog, type UpdateCheckOutcome, type UpdateDialogHandle } from './screens/UpdateDialog'
+import { WebUpdateNotice } from './screens/WebUpdateNotice'
 import { Welcome } from './screens/Welcome'
 import { Runtime } from './screens/Runtime'
 
@@ -284,6 +285,10 @@ export function App(): React.JSX.Element {
           ) : null}
         </div>
       ) : null}
+      {/* The web/PWA waiting-worker notice (floating, dismissable): a deployed
+          shell update says so instead of running on quietly. The desktop and
+          phone shells never show it — the modal below is their updater. */}
+      <WebUpdateNotice />
       {loaded ? (
         <Runtime
           key={openSeq}

@@ -3,7 +3,8 @@ import { createRoot } from 'react-dom/client'
 import { App } from './App'
 import { ErrorBoundary } from './ErrorBoundary'
 import { I18nProvider } from './i18n'
-import { installLinkHandling, installPlatformFetch, installTerminateFlush } from './platform'
+import { installLinkHandling, installPlatformFetch, installTerminateFlush, isElectron, isNativeMobile } from './platform'
+import { watchWebUpdate } from './webUpdate'
 import { installViewportSync } from './viewport'
 import './styles.css'
 
@@ -16,13 +17,27 @@ installViewportSync()
 
 // Production web build only: cache the shell so the app (and every screen
 // already opened) keeps working offline. Dev/preview keeps live reloading.
+// The same registration drives the waiting-worker update notice (webUpdate):
+// web/PWA asks the user with a banner; the desktop/phone shells, which have
+// their own updaters, keep auto-skipping exactly as before.
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker
-      .register(new URL('sw.js', document.baseURI).href, { scope: './' })
-      .catch(() => {
-        /* a failed SW registration must never block the app */
-      })
+    watchWebUpdate({
+      container: () => navigator.serviceWorker,
+      register: () =>
+        navigator.serviceWorker
+          .register(new URL('sw.js', document.baseURI).href, { scope: './' })
+          .catch(() => null),
+      reload: () => window.location.reload(),
+      onVisible: (cb) => {
+        const onVisibility = (): void => {
+          if (document.visibilityState === 'visible') cb()
+        }
+        document.addEventListener('visibilitychange', onVisibility)
+        return () => document.removeEventListener('visibilitychange', onVisibility)
+      },
+      mode: isElectron() || isNativeMobile() ? 'auto' : 'notice'
+    })
   })
 }
 
