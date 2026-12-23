@@ -1,4 +1,4 @@
-import { nodeFingerprint } from '../nodeKey'
+import { contentKey, nodeFingerprint } from '../nodeKey'
 import type { CardNode, PageSpec, UiSpec } from '../spec'
 
 /**
@@ -66,6 +66,38 @@ export function changedNodeIds(base: UiSpec, next: UiSpec): Set<string> {
 const churnEpisodes = new Map<string, number>()
 const CHURN_PROBE_THROTTLE_MS = 2000
 
+/**
+ * How many cells a same-page id churn merely REORDERED, or 0 when the stream
+ * is no pure reorder. Every incoming node must re-match one distinct old
+ * cell's CONTENT KEY (the subtree minus ids and the cell's own grid — see
+ * core/nodeKey.ts), consumed in slot order, and at least one pair must sit at
+ * a different slot. Edited content breaks a pair — the safety rule that a
+ * real edit is never read as a move — and an added cell has no key to match,
+ * so both keep the existing path. A deletion whose survivors hold their slots
+ * (a tail deletion) keeps it too; a shifted one reads as a move and absorbs,
+ * which never blanks or doubles anything either. A grid reflow that keeps
+ * each cell in its slot moves nothing and counts nothing. A stream still
+ * arriving reads as a permutation SO FAR, which is what lets a reorder stay
+ * absorbed from its first preview to its last.
+ */
+function reorderMoves(prev: readonly CardNode[], next: readonly CardNode[]): number {
+  if (next.length === 0 || next.length > prev.length) return 0
+  const slots = new Map<string, number[]>() // old slots per content key, in order
+  prev.forEach((n, i) => {
+    const at = slots.get(contentKey(n))
+    if (at) at.push(i)
+    else slots.set(contentKey(n), [i])
+  })
+  let moved = 0
+  for (let i = 0; i < next.length; i++) {
+    const at = slots.get(contentKey(next[i]))
+    const slot = at?.shift()
+    if (slot === undefined) return 0 // incoming content no old cell holds
+    if (slot !== i) moved++
+  }
+  return moved
+}
+
 export function streamView(current: UiSpec | null, preview: UiSpec): StreamView {
   const next = pageOf(preview)
   if (!next) return { spec: preview }
@@ -96,54 +128,67 @@ export function streamView(current: UiSpec | null, preview: UiSpec): StreamView 
   // — same name, same order, at every incoming position. Then the k-th
   // incoming node of a name takes the k-th old node of that name; a stream
   // still arriving is exactly a truncated prefix, so a re-rendered page pairs
-  // while it streams. Any other shape — a block inserted at the top, an
-  // insertion in the middle, a reorder, a stream longer than the page —
-  // appends, as it did before. Partial churn (at least one id matches) keeps
-  // the strict same-count guard: the page is being updated, not rewritten,
-  // and a count mismatch means a real reshape. Either rule also demands the
-  // same placement — both sides carrying a grid must agree on it, and a node
-  // with a grid never takes a grid-less slot or the other way round.
+  // while it streams. The one shape a prefix cannot read is a REORDER — the
+  // same cells in another order: pairing it by index would write each cell's
+  // new version onto ANOTHER cell's slot while its old self still shows in
+  // its own, the moved cell twice and the last one missing, mid-turn. A pure
+  // reorder therefore absorbs whole (below): the preview keeps every cell
+  // exactly where it sits until the strict spec lands the new order. Any
+  // other shape — a block inserted at the top, an insertion in the middle,
+  // a stream longer than the page — appends, as it did before. Partial churn
+  // (at least one id matches) keeps the strict same-count guard: the page is
+  // being updated, not rewritten, and a count mismatch means a real reshape.
+  // Either rule also demands the same placement — both sides carrying a grid
+  // must agree on it, and a node with a grid never takes a grid-less slot or
+  // the other way round.
   // (Id-keyed side effects — the action cache in core/runtime/turn.ts,
   // learned links, press marks, the edit highlight — follow the node's
   // content fingerprint (stableNodeKey) instead of its id, so a churn like
   // this one no longer invalidates them; see core/nodeKey.ts.)
-  const slots = new Map<string, number[]>() // prev slots per name, in order
-  prev.layout.forEach((n, i) => {
-    const at = slots.get(n.name)
-    if (at) at.push(i)
-    else slots.set(n.name, [i])
-  })
-  const taken = new Set<number>() // slots an incoming node with the same id places into
-  prev.layout.forEach((n, i) => {
-    if (n.id && next.layout.some((m) => m.id === n.id)) taken.add(i)
-  })
   const fullChurn = !next.layout.some((n) => n.id !== undefined && known.has(n.id))
-  const aligned = next.layout.every((n, i) => prev.layout[i]?.name === n.name)
-  const nextCount = new Map<string, number>()
-  for (const n of next.layout) nextCount.set(n.name, (nextCount.get(n.name) ?? 0) + 1)
-  // A churned node may only take a slot that sits where it will sit: agreeing
-  // grids (or neither side having one) is what tells a churned re-render from
-  // a shifted or inserted page.
-  const keepsPlacement = (n: CardNode, slot: number): boolean => {
-    const [mine, old] = [n.grid, prev.layout[slot].grid]
-    if (!mine || !old) return !mine && !old
-    return mine.x === old.x && mine.y === old.y && mine.w === old.w && mine.h === old.h
-  }
+  // Reorder absorb (content identity): the cells a pure reorder moved, 0 for
+  // every other shape (see reorderMoves). Absorbing is the safe side of the
+  // bet — an old order held one preview longer is cosmetic, a cell written
+  // over another cell's slot is the mispairing the churn rules never allow.
+  const reordered = fullChurn ? reorderMoves(prev.layout, next.layout) : 0
   const replaced = new Map<number, CardNode>()
   const fresh: CardNode[] = []
-  const seen = new Map<string, number>()
-  for (const n of next.layout) {
-    const k = seen.get(n.name) ?? 0 // this node's index within its name
-    seen.set(n.name, k + 1)
-    if (n.id && known.has(n.id)) continue // id match: placed where its old self sits
-    const at = slots.get(n.name)
-    const count = nextCount.get(n.name) ?? 0
-    const mayPair = fullChurn ? aligned : count === at?.length
-    const slot = at && k < at.length && mayPair ? at[k] : undefined
-    if (slot === undefined || taken.has(slot) || !keepsPlacement(n, slot)) fresh.push(n)
-    else if (n !== last) replaced.set(slot, n)
-    // a streaming name match keeps showing its current version: never blank
-    // an old node before the final landing, even when it is already paired.
+  if (reordered === 0) {
+    const slots = new Map<string, number[]>() // prev slots per name, in order
+    prev.layout.forEach((n, i) => {
+      const at = slots.get(n.name)
+      if (at) at.push(i)
+      else slots.set(n.name, [i])
+    })
+    const taken = new Set<number>() // slots an incoming node with the same id places into
+    prev.layout.forEach((n, i) => {
+      if (n.id && next.layout.some((m) => m.id === n.id)) taken.add(i)
+    })
+    const aligned = next.layout.every((n, i) => prev.layout[i]?.name === n.name)
+    const nextCount = new Map<string, number>()
+    for (const n of next.layout) nextCount.set(n.name, (nextCount.get(n.name) ?? 0) + 1)
+    // A churned node may only take a slot that sits where it will sit: agreeing
+    // grids (or neither side having one) is what tells a churned re-render from
+    // a shifted or inserted page.
+    const keepsPlacement = (n: CardNode, slot: number): boolean => {
+      const [mine, old] = [n.grid, prev.layout[slot].grid]
+      if (!mine || !old) return !mine && !old
+      return mine.x === old.x && mine.y === old.y && mine.w === old.w && mine.h === old.h
+    }
+    const seen = new Map<string, number>()
+    for (const n of next.layout) {
+      const k = seen.get(n.name) ?? 0 // this node's index within its name
+      seen.set(n.name, k + 1)
+      if (n.id && known.has(n.id)) continue // id match: placed where its old self sits
+      const at = slots.get(n.name)
+      const count = nextCount.get(n.name) ?? 0
+      const mayPair = fullChurn ? aligned : count === at?.length
+      const slot = at && k < at.length && mayPair ? at[k] : undefined
+      if (slot === undefined || taken.has(slot) || !keepsPlacement(n, slot)) fresh.push(n)
+      else if (n !== last) replaced.set(slot, n)
+      // a streaming name match keeps showing its current version: never blank
+      // an old node before the final landing, even when it is already paired.
+    }
   }
 
   // Dev-only churn probe: a same-page stream whose ids share nothing with the
@@ -161,7 +206,13 @@ export function streamView(current: UiSpec | null, preview: UiSpec): StreamView 
   // charts) cannot speak: excluded from the comparison and counted in
   // reorder_undetectable, printed on every line even at 0 — the floor that
   // makes the flag a lower bound, never proof that reorders are rare. Text
-  // and content itself never reach the log — only flags and counts.
+  // and content itself never reach the log — only flags and counts. A stream
+  // the reorder absorb matched is the case the text proxy cannot see (it has
+  // no replaced slots to compare): it rides one further local-only line,
+  // `[domino-churn] reorder page=… moved=N`, the fingerprint verdict counted
+  // in cells as moved AT THE MOMENT the line prints — a stream prefix counts
+  // as a lower bound, like the floor. Printed on the same throttle gate so
+  // an episode stays one probe line plus at most one reorder line.
   if (import.meta.env.DEV) {
     const ids = next.layout.map((n) => n.id).filter((id): id is string => id !== undefined)
     const churn = ids.length >= 2 && fullChurn
@@ -186,6 +237,8 @@ export function streamView(current: UiSpec | null, preview: UiSpec): StreamView 
         console.log(
           `[domino-churn] page=${preview.page} incomingIds=${ids.length} prevIds=${prev.layout.filter((n) => n.id !== undefined).length}${reorder ? ' reorder=1' : ''} reorder_undetectable=${undetectable}`
         )
+        if (reordered > 0)
+          console.info(`[domino-churn] reorder page=${preview.page} moved=${reordered}`)
       }
     }
   }

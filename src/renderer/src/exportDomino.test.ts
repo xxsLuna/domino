@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DominoSaveError, dominoSaveFailureMessage, saveDominoFile } from './exportDomino'
+import {
+  DominoSaveError,
+  EXPORT_DIR,
+  dominoSaveFailureMessage,
+  saveDominoFile
+} from './exportDomino'
 
 /**
  * The Android export path, without a phone: the confirmed root cause (a
@@ -8,7 +13,11 @@ import { DominoSaveError, dominoSaveFailureMessage, saveDominoFile } from './exp
  * error blames. The Galaxy S23 evidence was three 0-byte .domino files and
  * one generic banner — every test below exists so that situation can never
  * silently return. The runtime export and the Maker save both land in
- * saveDominoFile, so pinning this seam pins both paths.
+ * saveDominoFile, so pinning this seam pins both paths. And since 0.8.1, it
+ * also pins WHERE the write goes: the Data directory under the exports/
+ * prefix, the one location the FileProvider paths file exposes to the share
+ * sheet (the instrumented FileProviderContractTest proves the other half —
+ * that filesDir/exports really is a provider root).
  */
 
 const mocks = vi.hoisted(() => ({
@@ -20,14 +29,16 @@ const mocks = vi.hoisted(() => ({
 vi.mock('./platform', () => ({ isNativeMobile: () => mocks.native }))
 vi.mock('@capacitor/filesystem', () => ({
   Filesystem: mocks.fs,
-  Directory: { External: 'EXTERNAL', Cache: 'CACHE' },
+  Directory: { Data: 'DATA', Cache: 'CACHE' },
   Encoding: { UTF8: 'utf8', ASCII: 'ascii', UTF16: 'utf16' }
 }))
 vi.mock('@capacitor/share', () => ({ Share: mocks.share }))
 
 const TEXT = 'title: 팀 휴가함\nbody: board export\n비밀 본문 — the file contents'
 const BYTES = new TextEncoder().encode(TEXT).length
-const URI = 'file:///storage/emulated/0/Android/data/ui.domino.runtime/files/NotesBoard.domino'
+// Where a write into filesDir/exports/ lands — an internal path, NOT the
+// /storage/emulated/0 external dir that broke sharing in 0.8.1.
+const URI = 'file:///data/user/0/ui.domino.runtime/files/exports/NotesBoard.domino'
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -80,22 +91,42 @@ describe('saveDominoFile on web/desktop', () => {
 })
 
 describe('saveDominoFile on Android', () => {
-  it('writes to the app directory and shares the exact uri the write returned', async () => {
+  it('writes into filesDir/exports and shares the exact uri the write returned', async () => {
     await saveDominoFile('팀 휴가함', TEXT)
     expect(mocks.fs.writeFile).toHaveBeenCalledWith({
-      path: '팀 휴가함.domino',
+      path: 'exports/팀 휴가함.domino',
       data: TEXT,
       encoding: 'utf8',
-      directory: 'EXTERNAL',
+      directory: 'DATA',
       recursive: true
     })
-    expect(mocks.fs.stat).toHaveBeenCalledWith({ path: '팀 휴가함.domino', directory: 'EXTERNAL' })
+    expect(mocks.fs.stat).toHaveBeenCalledWith({
+      path: 'exports/팀 휴가함.domino',
+      directory: 'DATA'
+    })
     expect(mocks.share.share).toHaveBeenCalledWith({
       title: '팀 휴가함.domino',
       url: URI,
       dialogTitle: '팀 휴가함.domino'
     })
     expect(mocks.fs.deleteFile).not.toHaveBeenCalled()
+  })
+
+  it('lands on the provider root: the export dir is the exports entry, not external storage', async () => {
+    // The 0.8.1 regression in one assertion: the write must target the
+    // `exports` entry of res/xml/file_paths.xml — filesDir (Directory.Data)
+    // plus the EXPORT_DIR prefix — because the share plugin turns the written
+    // path into a URI through that one provider. The old Directory.External
+    // sat in no configured root and the share sheet died with
+    // "Failed to find configured root". The matching proof that the provider
+    // really covers this directory is the instrumented
+    // FileProviderContractTest#anExportInsideExportsBecomesAShareableUri.
+    expect(EXPORT_DIR).toBe('exports')
+    await saveDominoFile('NotesBoard', TEXT)
+    const call = mocks.fs.writeFile.mock.calls[0][0]
+    expect(call.directory).toBe('DATA') // filesDir, never EXTERNAL
+    expect(call.path.startsWith(`${EXPORT_DIR}/`)).toBe(true)
+    expect(mocks.fs.deleteFile.mock.calls.flat().join()).not.toContain('EXTERNAL')
   })
 
   it('pins the encoding: a write without UTF8 is the bug that broke 0.5.2', async () => {
@@ -111,7 +142,7 @@ describe('saveDominoFile on Android', () => {
 
   it('collapses the characters the filesystem refuses out of the file name', async () => {
     await saveDominoFile('a/b\\c:d*e?f"g<h>i', TEXT)
-    expect(mocks.fs.writeFile.mock.calls[0][0].path).toBe('a-b-c-d-e-f-g-h-i.domino')
+    expect(mocks.fs.writeFile.mock.calls[0][0].path).toBe('exports/a-b-c-d-e-f-g-h-i.domino')
   })
 
   it('a write that throws is a WRITE failure and its leftover is deleted', async () => {
@@ -121,8 +152,8 @@ describe('saveDominoFile on Android', () => {
     expect((err as DominoSaveError).phase).toBe('write')
     expect((err as DominoSaveError).reason).toContain('bad base-64')
     expect(mocks.fs.deleteFile).toHaveBeenCalledWith({
-      path: 'NotesBoard.domino',
-      directory: 'EXTERNAL'
+      path: 'exports/NotesBoard.domino',
+      directory: 'DATA'
     })
     expect(mocks.share.share).not.toHaveBeenCalled()
   })
@@ -165,13 +196,13 @@ describe('saveDominoFile on Android', () => {
   it('the console lines carry step, directory and byte length — never the file text', async () => {
     await saveDominoFile('NotesBoard', TEXT)
     const infos = (console.info as ReturnType<typeof vi.fn>).mock.calls.flat().join('\n')
-    expect(infos).toContain('write=ok dir=external')
+    expect(infos).toContain('write=ok dir=exports')
     expect(infos).toContain(`bytes=${BYTES}`)
 
     mocks.fs.writeFile.mockRejectedValue(new Error('bad base-64'))
     await saveDominoFile('NotesBoard', TEXT).catch(() => undefined)
     const warns = (console.warn as ReturnType<typeof vi.fn>).mock.calls.flat().join('\n')
-    expect(warns).toContain('write=fail dir=external')
+    expect(warns).toContain('write=fail dir=exports')
     expect(warns).toContain(`bytes=${BYTES}`)
     expect(warns).toContain('bad base-64')
     expect(warns).not.toContain('board export') // contents stay out of the log

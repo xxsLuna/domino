@@ -7,9 +7,16 @@ function harness(opts: {
   outcomes: PressAttemptOutcome[]
   laneTakenAtRetry?: boolean
   allowRetry?: boolean
-}): { attempts: boolean[]; retries: number; waited: number[]; run: () => Promise<PressAttemptOutcome> } {
+}): {
+  attempts: boolean[]
+  retries: number
+  waited: number[]
+  events: string[]
+  run: () => Promise<PressAttemptOutcome>
+} {
   const attempts: boolean[] = []
   const waited: number[] = []
+  const events: string[] = []
   let retries = 0
   let n = 0
   let laneFlipped = false
@@ -19,19 +26,26 @@ function harness(opts: {
       return retries
     },
     waited,
+    events,
     run: () =>
       runPressWithRetry({
         attempt: async (isRetry) => {
           attempts.push(isRetry)
+          events.push(`attempt:${isRetry ? 'retry' : 'first'}`)
           return opts.outcomes[Math.min(n++, opts.outcomes.length - 1)]
         },
         delayMs: 700,
         wait: async (ms) => {
           waited.push(ms)
+          events.push('wait')
           if (opts.laneTakenAtRetry) laneFlipped = true
+        },
+        onRetryWait: () => {
+          events.push('retryWait')
         },
         onRetry: () => {
           retries++
+          events.push('retry')
         },
         laneTaken: () => laneFlipped,
         ...(opts.allowRetry === undefined ? {} : { allowRetry: opts.allowRetry })
@@ -53,6 +67,28 @@ describe('runPressWithRetry', () => {
     expect(h.attempts).toEqual([false, true])
     expect(h.waited).toEqual([700])
     expect(h.retries).toBe(1)
+  })
+
+  it('the retry-wait phase opens BEFORE the backoff — no silent gap', async () => {
+    // The display contract: the caller keeps the "retrying (n/max)" status
+    // mounted for the whole wait, so the hook must fire before the sleep —
+    // a hook after it would leave the backoff itself with no status on
+    // screen (the exact bug this phase exists to close).
+    const h = harness({ outcomes: ['failed', 'applied'] })
+    await h.run()
+    expect(h.events).toEqual(['attempt:first', 'retryWait', 'wait', 'retry', 'attempt:retry'])
+  })
+
+  it('no retry-wait phase when the press never reaches the backoff', async () => {
+    for (const outcomes of [['applied'], ['superseded'], ['cancelled']] as PressAttemptOutcome[][]) {
+      const h = harness({ outcomes })
+      await h.run()
+      expect(h.events.filter((e) => e === 'retryWait'), outcomes.join()).toEqual([])
+    }
+    // And without a key there is nothing to wait for: no phase, no banner-hiding wait.
+    const h = harness({ outcomes: ['failed'], allowRetry: false })
+    await h.run()
+    expect(h.events.filter((e) => e === 'retryWait')).toEqual([])
   })
 
   it('both attempts failing ends as failed — the second attempt carries the retry marker', async () => {
@@ -90,6 +126,9 @@ describe('runPressWithRetry', () => {
     expect(await h.run()).toBe('failed')
     expect(h.attempts).toEqual([false]) // the retry never started
     expect(h.retries).toBe(0)
+    // The wait phase DID open (the status stayed honest during the sleep);
+    // the lane handover is what ends it — the newer turn owns the screen now.
+    expect(h.events).toEqual(['attempt:first', 'retryWait', 'wait'])
   })
 
   it('no lane taken check before the first failure', async () => {

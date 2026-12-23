@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import type { UpdateCheckOutcome } from './UpdateDialog'
 import {
   Button,
@@ -561,7 +561,13 @@ export function Settings({
                   value={draft.temperature ?? 0.7}
                   onChange={(e) => edit({ temperature: Number(e.target.value) })}
                   aria-label={t('set.temp')}
-                  className="h-2 w-full cursor-pointer accent-[var(--accent)]"
+                  className="range-44 w-full cursor-pointer"
+                  style={
+                    {
+                      // The filled run of the custom-drawn track (.range-44).
+                      '--range-fill': `${((draft.temperature ?? 0.7) / 2) * 100}%`
+                    } as CSSProperties
+                  }
                 />
                 <span className="text-xs text-muted">{t('set.tempNote')}</span>
               </div>

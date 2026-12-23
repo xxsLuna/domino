@@ -233,6 +233,7 @@ import { AlertDialogModal, ModalDialog } from '../dialogModal'
 import { useBackHandler } from '../backStack'
 import { dominoSaveFailureMessage, saveDominoFile } from '../exportDomino'
 import { buildAppExport } from '../exportEmbed'
+import { buildDefinitionShareLink, buildShareLink, type ShareFallback } from '../shareLink'
 import { flushStorage, getStorage, onAppHidden, onQuitFlush, onStorageError } from '../platform'
 import { PageGraphDialog } from './PageGraphDialog'
 import { activeLang, LANG_ENGLISH, LANG_NATIVE, t, type Lang } from '../i18n'
@@ -294,6 +295,14 @@ const MAX_CLICK_PREGEN_SESSION = 6
  * broken rather than briefly unlucky.
  */
 const PRESS_RETRY_DELAY_MS = 1_000
+
+/**
+ * The automatic re-runs one failed press gets (the engine's own transient
+ * retry is spent inside each attempt). One: enough for a blip, short enough
+ * that a real outage still says so within seconds. The status line counts
+ * against it ("retrying (1/1)"), so the wait reads as a plan, not a hang.
+ */
+const PRESS_RETRY_LIMIT = 1
 
 export function Runtime({
   loaded,
@@ -509,6 +518,13 @@ export function Runtime({
   const [pendingNav, setPendingNav] = useState<PendingDestination | null>(null)
   const [streaming, setStreaming] = useState(false)
   const [status, setStatus] = useState('')
+  /**
+   * The automatic press-retry's own line ("retrying (n/max)"), set the moment
+   * the backoff begins and kept through the retry's stream. The turn's status
+   * area (desktop bar + phone pill) stays mounted while this stands, so the
+   * second attempt never looks like a press that died silently (issue #33).
+   */
+  const [retryNote, setRetryNote] = useState<string | null>(null)
   const [error, setError] = useState<BannerError | null>(null)
   const [canBack, setCanBack] = useState(false)
   const [canForward, setCanForward] = useState(false)
@@ -528,6 +544,8 @@ export function Runtime({
   const [rebuildOpen, setRebuildOpen] = useState(false)
   /** Export chooser: definition only, or definition + built pages ([screens]). */
   const [exportOpen, setExportOpen] = useState(false)
+  /** The share guard refused the link: the size, the line, and the ways out. */
+  const [shareFallback, setShareFallback] = useState<ShareFallback | null>(null)
   /** Right-side screen-history drawer (collapsed by default). */
   const [historyOpen, setHistoryOpen] = useState(false)
   /** The drawer as a dialog: its title node, its own element, and the control
@@ -800,6 +818,7 @@ export function Runtime({
     setPreviewSpec(null)
     setPendingNav(null)
     setStatus('')
+    setRetryNote(null) // an interrupted lane ends any waiting press-retry too
     cancelGauge()
     // The interrupted turn's finally is now orphaned (guard skips it), so a
     // queued edit that was waiting on this lane must be drained from here.
@@ -2198,6 +2217,11 @@ export function Runtime({
    * user navigated away from is never resurrected (the lane guard), and one
    * the user cancelled never reaches the retry path at all: a stop is an
    * answer of its own.
+   *
+   * The backoff is shown, not silent: from the moment the retry is scheduled
+   * until the second attempt ends, the turn status area stays mounted as
+   * "retrying (n/max)" (issue #33 — the pill used to unmount for the whole
+   * wait, making a retrying press look dead).
    */
   const runUserTurn = useCallback(
     async (
@@ -2211,6 +2235,10 @@ export function Runtime({
       const canRetry = !needsApiKey(config)
       const outcome = await runPressWithRetry({
         attempt: async (isRetry) => {
+          // A fresh pass clears any wait-phase note an earlier press left;
+          // the retry's own note is set below and stands until the policy
+          // ends (the second attempt keeps showing it over the status line).
+          if (!isRetry) setRetryNote(null)
           const r = await runTurn(
             prompt,
             cacheKey,
@@ -2225,13 +2253,18 @@ export function Runtime({
         },
         delayMs: PRESS_RETRY_DELAY_MS,
         wait: (ms) => sleep(ms),
+        onRetryWait: () =>
+          setRetryNote(t('rt.retryingCount', { n: PRESS_RETRY_LIMIT, max: PRESS_RETRY_LIMIT })),
         onRetry: () => {
           turnMetrics.record('pressRetries')
-          setStatus(t('rt.retryingPress'))
         },
         laneTaken: () => turnSeq.current !== seqAtFailure,
         allowRetry: canRetry
       })
+      // The wait-phase note ends with the policy while our turn still owns
+      // the lane; a lane handed to a newer press is cleared by that press's
+      // own first attempt (above), so no stale note can outlive the retry.
+      if (turnSeq.current === seqAtFailure) setRetryNote(null)
       if (press && outcome === 'applied') turnMetrics.record('pressAnsweredLive')
       return outcome
     },
@@ -2267,6 +2300,7 @@ export function Runtime({
     setPreviewSpec(null)
     setPendingNav(null)
     setStatus('')
+    setRetryNote(null) // the click leaves the retrying state too, at once
     cancelGauge()
     // A stopped edit must not hold the lane either: drain any queued request.
     if (turnKindRef.current === 'edit') clearEditHighlight()
@@ -3833,6 +3867,7 @@ export function Runtime({
       setStreaming(true)
       setError(null)
       setStatus(t('rt.generating'))
+      setRetryNote(null) // claiming the lane ends any waiting press-retry note
       startGauge()
       if (dest) {
         setPendingNav(dest)
@@ -4769,7 +4804,10 @@ export function Runtime({
   /**
    * Copy a shareable inline link (domino://<name>?c=<payload>): the receiver
    * pastes it into the URL box — or a native shell opens it as a deep link —
-   * and the whole definition runs with no upload step.
+   * and the whole definition runs with no upload step. The link is guarded
+   * (see shareLink.ts): a file whose inline link would outgrow what messengers
+   * and mail survive gets NO link at all — never a silently truncated one —
+   * and the chooser below offers the smaller shapes of the same file instead.
    */
   const shareLink = useCallback((): void => {
     void (async () => {
@@ -4778,8 +4816,17 @@ export function Runtime({
           loaded.text ??
           (await getCachedText(storage, loaded.source)) ??
           (await loadDominoText(loaded.source))
-        const link = `domino://${encodeURIComponent(loaded.name || 'app')}?c=${encodeURIComponent(text)}`
-        await navigator.clipboard.writeText(link)
+        const built = buildShareLink(loaded.name, text)
+        if (!built.ok) {
+          const def = buildDefinitionShareLink(loaded.name, text)
+          setShareFallback({
+            linkChars: built.linkChars,
+            maxChars: built.maxChars,
+            defLink: def.ok ? def.link : null
+          })
+          return
+        }
+        await navigator.clipboard.writeText(built.link)
         armResultToast({ kind: 'notice', text: t('rt.shareDone'), target: null }, 5_000)
       } catch (err) {
         // The clipboard's refusal (a permission error, usually) is technical
@@ -4788,6 +4835,21 @@ export function Runtime({
       }
     })()
   }, [armResultToast, loaded, storage])
+
+  /** Fallback (a): copy the embed-stripped definition link and confirm like the normal path. */
+  const shareFallbackCopyDef = useCallback((): void => {
+    const defLink = shareFallback?.defLink
+    if (!defLink) return
+    void (async () => {
+      try {
+        await navigator.clipboard.writeText(defLink)
+        setShareFallback(null)
+        armResultToast({ kind: 'notice', text: t('rt.shareDone'), target: null }, 5_000)
+      } catch (err) {
+        setError({ message: t('rt.shareFail'), detail: String((err as Error).message ?? err) })
+      }
+    })()
+  }, [armResultToast, shareFallback])
 
   /**
    * Export: the definition alone, or the definition WITH the built app
@@ -5137,6 +5199,7 @@ export function Runtime({
   useBackHandler(barMenuOpen, () => setBarMenuOpen(false))
   useBackHandler(rebuildOpen, () => setRebuildOpen(false))
   useBackHandler(exportOpen, () => setExportOpen(false))
+  useBackHandler(shareFallback !== null, () => setShareFallback(null))
   useBackHandler(graphOpen, () => setGraphOpen(false))
   useBackHandler(paletteOpen, () => setPaletteOpen(false))
   useBackHandler(diagOpen, () => setDiagOpen(false))
@@ -5329,7 +5392,9 @@ export function Runtime({
           </TextField>
         </form>
         <div className="app-bar-actions">
-          {streaming ? (
+          {/* The live-turn state stays mounted across the press-retry's
+              backoff too (retryNote): a waiting retry keeps its line. */}
+          {streaming || retryNote !== null ? (
             <>
               <span
                 className="flex items-center gap-2 text-xs text-muted hide-phone"
@@ -5338,21 +5403,25 @@ export function Runtime({
               >
                 <Spinner size="sm" />
                 <span className="status-text hide-phone">
-                  {receiving || status || t('rt.generating')}
+                  {retryNote || receiving || status || t('rt.generating')}
                 </span>
               </span>
               {/* Stop this turn — where the turn's own state already sits.
                   Specific accessible name, subdued danger look: it must not
-                  read as a normal secondary action. */}
-              <Button
-                size="sm"
-                variant="outline"
-                className="turn-cancel hide-phone text-danger"
-                aria-label={t('rt.cancelTurn')}
-                onPress={cancelTurn}
-              >
-                {t('common.cancel')}
-              </Button>
+                  read as a normal secondary action. Only while a turn
+                  actually streams: during the retry's backoff there is
+                  nothing to abort. */}
+              {streaming ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="turn-cancel hide-phone text-danger"
+                  aria-label={t('rt.cancelTurn')}
+                  onPress={cancelTurn}
+                >
+                  {t('common.cancel')}
+                </Button>
+              ) : null}
             </>
           ) : null}
           {lastUsage !== null ? (
@@ -5467,22 +5536,27 @@ export function Runtime({
       </header>
       {/* Phones: the bar is too narrow for a status line — a floating pill
           under it carries the same live text so a 15s turn never looks dead,
-          and the same Stop control the desktop bar carries. */}
-      {streaming ? (
+          and the same Stop control the desktop bar carries. The press-retry's
+          backoff keeps this pill mounted with its "retrying (n/max)" line. */}
+      {streaming || retryNote !== null ? (
         <div className="turn-status phone-only">
           <span className="flex items-center gap-2" role="status" aria-live="polite">
             <Spinner size="sm" />
-            <span>{receiving || status || t('rt.generating')}</span>
+            <span className="turn-status-text">
+              {retryNote || receiving || status || t('rt.generating')}
+            </span>
           </span>
-          <Button
-            size="sm"
-            variant="outline"
-            className="turn-cancel text-danger"
-            aria-label={t('rt.cancelTurn')}
-            onPress={cancelTurn}
-          >
-            {t('common.cancel')}
-          </Button>
+          {streaming ? (
+            <Button
+              size="sm"
+              variant="outline"
+              className="turn-cancel text-danger"
+              aria-label={t('rt.cancelTurn')}
+              onPress={cancelTurn}
+            >
+              {t('common.cancel')}
+            </Button>
+          ) : null}
         </div>
       ) : null}
 
@@ -5776,6 +5850,64 @@ export function Runtime({
                 <span>{t('rt.exportAppDesc', { n: currentSpec?.pages.length ?? 0 })}</span>
               </button>
             </Modal.Body>
+          </ModalDialog>
+        </Modal.Container>
+      </Modal.Backdrop>
+
+      {/* The share guard refused the link: what it would have weighed, the
+          line it crossed, and the two ways out — the embed-stripped
+          definition as a link, or the file through the export path. No
+          option ever hands over a cut link. */}
+      <Modal.Backdrop
+        isOpen={shareFallback !== null}
+        onOpenChange={(o) => {
+          if (!o) setShareFallback(null)
+        }}
+        variant="blur"
+      >
+        <Modal.Container size="sm" placement="center">
+          <ModalDialog aria-label={t('rt.shareFallbackTitle')}>
+            <Modal.CloseTrigger aria-label={t('common.close')} />
+            <Modal.Header>
+              <Modal.Heading>{t('rt.shareFallbackTitle')}</Modal.Heading>
+              {shareFallback ? (
+                <p className="text-sm text-muted">
+                  {t('rt.shareFallbackBody', {
+                    size: shareFallback.linkChars,
+                    max: shareFallback.maxChars
+                  })}
+                </p>
+              ) : null}
+            </Modal.Header>
+            {shareFallback ? (
+              <Modal.Body className="flex flex-col gap-2">
+                {shareFallback.defLink ? (
+                  <button
+                    type="button"
+                    className="export-option"
+                    onClick={() => shareFallbackCopyDef()}
+                  >
+                    <strong>{t('rt.shareDefTitle')}</strong>
+                    <span>{t('rt.shareDefDesc')}</span>
+                  </button>
+                ) : (
+                  <p className="text-sm text-warning">
+                    {t('rt.shareDefTooBig', { max: shareFallback.maxChars })}
+                  </p>
+                )}
+                <button
+                  type="button"
+                  className="export-option"
+                  onClick={() => {
+                    setShareFallback(null)
+                    runExport(false)
+                  }}
+                >
+                  <strong>{t('rt.shareSaveTitle')}</strong>
+                  <span>{t('rt.shareSaveDesc')}</span>
+                </button>
+              </Modal.Body>
+            ) : null}
           </ModalDialog>
         </Modal.Container>
       </Modal.Backdrop>

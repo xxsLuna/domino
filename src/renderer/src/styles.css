@@ -1728,6 +1728,70 @@
   translate: -50% -50%;
 }
 
+/* App-chrome dialogs (Settings): the selects there must answer a 44px tap
+   whatever the pointer reports — the coarse-pointer rule above only covers
+   real touch devices, and a 360px-wide hybrid window reports fine. Inside a
+   dialog the fields are chrome, not generated content, so they take the
+   height for real (4px past HeroUI's 36; the modal body scrolls, nothing
+   lands on a neighbour). */
+.modal__dialog .select__trigger {
+  min-height: 44px;
+}
+/* A range slider must grow its OWN box — no pseudo-element: a tap on an
+   overlay lands on the overlay, not the input, and a replaced control
+   ignores padding. The input draws 44px tall with an appearance:none skin
+   so the track stays the thin bar it is today: 8px high, vertically
+   centered, the filled run painted from --range-fill (Settings sets it from
+   the value; a browser without the custom property keeps the middle). The
+   20px thumb sits inside the 44px box, so the whole strip drags. pan-y
+   keeps the modal scrollable over the now-44px-tall control. */
+input[type='range'].range-44 {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  touch-action: pan-y;
+}
+input[type='range'].range-44::-webkit-slider-runnable-track {
+  height: 8px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--accent) var(--range-fill, 50%),
+    color-mix(in oklab, var(--muted) 40%, transparent) var(--range-fill, 50%)
+  );
+}
+input[type='range'].range-44::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--accent);
+  /* center the 20px thumb on the 8px track */
+  margin-top: -6px;
+}
+input[type='range'].range-44::-moz-range-track {
+  height: 8px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--muted) 40%, transparent);
+}
+input[type='range'].range-44::-moz-range-progress {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+input[type='range'].range-44::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
 /* ----------------------------- error details ------------------------------
  * A banner says one sentence in the user's language; the raw provider/HTTP
  * wording waits behind the disclosure (components.tsx ErrorDetails). */

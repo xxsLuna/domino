@@ -13,7 +13,7 @@ import { OpenCancelledError, recordConsent } from '@core/session/openConsent'
 import { Alert } from '@core/ui/components'
 import { Icon } from '@core/ui/icons'
 import type { LLMConfig } from '@core/llm'
-import { DominoLoadError, loadAndParse, type LoadedDomino } from './loadDomino'
+import { DominoLoadError, UnopenableDominoError, loadAndParse, type LoadedDomino } from './loadDomino'
 import type { BannerError } from './llmError'
 import { useBackHandler } from './backStack'
 import {
@@ -23,6 +23,7 @@ import {
   onWebKeyLocked,
   syncSystemBars
 } from './platform'
+import { CannotOpenDialog } from './cannotOpenDialog'
 import { OpenConsentGate } from './openConsentUi'
 import { useFileDrop } from './useFileDrop'
 import { useSystemTheme } from './useSystemTheme'
@@ -51,6 +52,14 @@ export function App(): React.JSX.Element {
   // the key is re-entered. Off web both stay false — nothing wipes there.
   const [keyMigrated, setKeyMigrated] = useState(false)
   const [keyLocked, setKeyLocked] = useState(false)
+  /**
+   * The last loadError was an UNOPENABLE hand-off (issue #33): a file that
+   * reached this app but has no screens it can draw. The banner carries the
+   * details; this flag also raises the guidance dialog, because a file that
+   * arrived from OUTSIDE (intent, double-click, drop) means the user came
+   * HERE to open something — silence reads as a broken app.
+   */
+  const [unopenable, setUnopenable] = useState(false)
   // A domino may run on its own provider/model (kept next to, never inside,
   // the .domino file). The open domino's override wins over the global one.
   const [dominoLlm, setDominoLlm] = useState<LLMConfig | null>(null)
@@ -121,6 +130,7 @@ export function App(): React.JSX.Element {
     setOpenSeq((n) => n + 1)
     setMakerOpen(false)
     setLoadError(null)
+    setUnopenable(false)
   }, [])
 
   /** One path for every way a domino gets opened (file, drop, OS, maker). */
@@ -145,6 +155,10 @@ export function App(): React.JSX.Element {
             ? { message: err.message, detail: err.detail }
             : { message: (err as Error).message }
         )
+        // A file that got HERE and still has no screens gets the dialog too
+        // (a transport failure is not an unopenable file — the banner says
+        // why, and there is nothing for the user to re-pick yet).
+        setUnopenable(err instanceof UnopenableDominoError)
       }
     },
     [show, storage]
@@ -161,16 +175,25 @@ export function App(): React.JSX.Element {
     })()
   }, [loaded, openSource, storage])
 
+  /**
+   * One .domino handed over from outside (a drop, the dialog's picker): the
+   * same polite name-check first, then the one open path every source shares.
+   */
+  const openHandedFile = useCallback(
+    async (file: File): Promise<void> => {
+      if (!/\.domino$/i.test(file.name)) {
+        setLoadError({ message: t('app.dropOnly', { name: file.name }) })
+        return
+      }
+      const path = window.dominoBridge?.pathForFile?.(file)
+      await openSource(path ? { type: 'file', path } : { type: 'text', text: await file.text() })
+    },
+    [openSource]
+  )
+
   // Drag a .domino file anywhere onto the window to open it.
   const dragging = useFileDrop((file) => {
-    if (!/\.domino$/i.test(file.name)) {
-      setLoadError({ message: t('app.dropOnly', { name: file.name }) })
-      return
-    }
-    const path = window.dominoBridge?.pathForFile?.(file)
-    void (async () => {
-      await openSource(path ? { type: 'file', path } : { type: 'text', text: await file.text() })
-    })().catch((err) => setLoadError({ message: (err as Error).message }))
+    void openHandedFile(file).catch((err) => setLoadError({ message: (err as Error).message }))
   })
 
   // Boot: BYOK config + OS-level *.domino open requests (double click / open-with).
@@ -301,6 +324,21 @@ export function App(): React.JSX.Element {
           onDominoChanged={refreshDominoLlm}
           onConsentAllowed={allowOpenConsent}
           onClose={() => setSettingsOpen(false)}
+        />
+      ) : null}
+
+      {/* An unopenable hand-off gets words, not system silence (issue #33):
+          the dialog rides over Welcome with the way out — pick another file
+          or close. The banner behind it keeps carrying the full details. */}
+      {unopenable && loadError ? (
+        <CannotOpenDialog
+          reason={loadError.message}
+          onPickFile={(file) =>
+            void openHandedFile(file).catch((err) =>
+              setLoadError({ message: (err as Error).message })
+            )
+          }
+          onClose={() => setUnopenable(false)}
         />
       ) : null}
 
