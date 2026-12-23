@@ -55,7 +55,7 @@ public class DominoExportPlugin extends Plugin {
             return;
         }
         try {
-            int mode = (int) Os.lstat(target.getAbsolutePath()).stMode;
+            int mode = (int) Os.lstat(target.getAbsolutePath()).st_mode;
             JSObject ret = new JSObject();
             ret.put("symlink", (mode & OsConstants.S_IFMT) == OsConstants.S_IFLNK);
             call.resolve(ret);

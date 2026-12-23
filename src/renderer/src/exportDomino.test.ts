@@ -177,6 +177,7 @@ describe('saveDominoFile on Android', () => {
     const path = mocks.fs.writeFile.mock.calls[0][0].path as string
     expect(path).toBe('exports/a-b-c-d.domino')
     // The literal word is safe too: no byte below 0x20 anywhere in it.
+    // eslint-disable-next-line no-control-regex -- the rule this test proves
     expect(/[\x00-\x1f]/.test(path)).toBe(false)
   })
 

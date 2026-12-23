@@ -96,7 +96,7 @@ export async function sweepExports(): Promise<SweepReport> {
       report.deleted.push(entry.name)
       continue
     }
-    let symlink = false
+    let symlink: boolean
     try {
       symlink = (await exportPlugin().isSymlink({ path })).symlink
     } catch {

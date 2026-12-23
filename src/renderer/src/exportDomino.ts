@@ -106,6 +106,7 @@ export async function saveDominoFile(name: string, text: string): Promise<void> 
   // characters a filesystem (or a FAT-compliant provider) refuses collapsed
   // away: the classic set plus every path control character (\n, \0…), so a
   // domino name can never smuggle line breaks or truncation into the path.
+  // eslint-disable-next-line no-control-regex -- control chars are the point
   const fileName = `${name.replace(/[/\\:*?"<>|\x00-\x1f]/g, '-')}.domino`
   const [{ Filesystem, Directory, Encoding }, { Share }] = await Promise.all([
     import('@capacitor/filesystem'),
