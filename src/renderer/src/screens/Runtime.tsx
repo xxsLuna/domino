@@ -178,8 +178,10 @@ import {
   clearToken,
   extractToken,
   getToken,
+  loadHistoryPins,
   loadSessionVars,
   loadTokenWarn,
+  saveHistoryPins,
   saveSessionVars,
   setToken
 } from '@core/session/prefs'
@@ -235,6 +237,7 @@ import { dominoSaveFailureMessage, saveDominoFile } from '../exportDomino'
 import { buildAppExport } from '../exportEmbed'
 import { buildDefinitionShareLink, buildShareLink, type ShareFallback } from '../shareLink'
 import { flushStorage, getStorage, onAppHidden, onQuitFlush, onStorageError } from '../platform'
+import { displayHistory } from '../historyDisplay'
 import { PageGraphDialog } from './PageGraphDialog'
 import { activeLang, LANG_ENGLISH, LANG_NATIVE, t, type Lang } from '../i18n'
 import { detectSpecLanguage } from '@core/specLang'
@@ -548,6 +551,16 @@ export function Runtime({
   const [shareFallback, setShareFallback] = useState<ShareFallback | null>(null)
   /** Right-side screen-history drawer (collapsed by default). */
   const [historyOpen, setHistoryOpen] = useState(false)
+  /** Drawer search box — filters the stack locally, nothing leaves the device. */
+  const [historyQuery, setHistoryQuery] = useState('')
+  /**
+   * `at` stamps of the pinned moments, reloaded from prefs on every open (the
+   * pins key is partitioned per auth state, and the drawer always shows one
+   * partition's stack). The moment's own timestamp is its identity: a
+   * persisted moment keeps it across restarts, indexes do not.
+   */
+  const [pinnedHistory, setPinnedHistory] = useState<ReadonlySet<number>>(() => new Set())
+  const historySearchRef = useRef<HTMLInputElement | null>(null)
   /** The drawer as a dialog: its title node, its own element, and the control
    *  that opened it (focus returns there on close). */
   const historyTitleId = useId()
@@ -3279,6 +3292,39 @@ export function Runtime({
   // …but while the history drawer is open, back closes the drawer (newest wins).
   useBackHandler(historyOpen, () => setHistoryOpen(false))
 
+  // The drawer's pins and query live with the drawer, not the turn machinery:
+  // every open re-reads the pinned moments from prefs (the key is partitioned
+  // per auth state, so an in-memory copy could never be trusted across a
+  // sign-in rebind — the drawer always shows one partition's stack, and this
+  // reads exactly that one), and every close drops the search query so the
+  // next open starts from the full list. A pins read that fails is "nothing
+  // pinned" — the list itself is already on screen.
+  useEffect(() => {
+    if (!historyOpen) {
+      setHistoryQuery('')
+      return
+    }
+    void loadHistoryPins(storage, domino.id, loggedInRef.current)
+      .then((list) => setPinnedHistory(new Set(list)))
+      .catch(() => undefined)
+  }, [historyOpen, storage, domino.id])
+
+  /** Pin/unpin one moment and write the set back, pruned to the live stack. */
+  const toggleHistoryPin = useCallback(
+    (at: number): void => {
+      const next = new Set(pinnedHistory)
+      if (next.has(at)) next.delete(at)
+      else next.add(at)
+      // Moments that fell off the stack (cap, forward truncation) must not
+      // squat in the stored set forever.
+      const onStack = new Set(session.entries().map((e) => e.at))
+      const kept = [...next].filter((a) => onStack.has(a))
+      setPinnedHistory(new Set(kept))
+      void saveHistoryPins(storage, domino.id, loggedInRef.current, kept).catch(() => undefined)
+    },
+    [pinnedHistory, session, storage, domino.id]
+  )
+
   // The drawer behaves as a modal dialog: focus moves in when it opens, the
   // page behind stops scrolling (the scrim dims it on any viewport), and on
   // close — scrim, close button, Escape or a restore — focus returns to the
@@ -3326,6 +3372,12 @@ export function Runtime({
   // returns to the trigger through the effect above).
   const onHistoryDrawerKeys = (e: React.KeyboardEvent): void => {
     if (e.key === 'Escape') {
+      // In the search box with text in it, Escape answers to the box: it
+      // clears the filter, and the drawer stays up to show the full list.
+      if (historyQuery && e.target === historySearchRef.current) {
+        setHistoryQuery('')
+        return
+      }
       e.stopPropagation()
       setHistoryOpen(false)
       return
@@ -5023,8 +5075,11 @@ export function Runtime({
   // The body shows the page BEHIND the sheet; the overlay carries the sheet.
   const bodyPage = sheetMode ? behindPage : shownPage
   const bodySpec = sheetMode ? behindSpec : shown
-  // Drawer rows, newest first; "current" comes from the stack itself.
+  // Drawer rows, newest first; "current" comes from the stack itself. The
+  // panel shows these through the search filter and the pin partition
+  // (historyDisplay): pinned matches float to the top of the visible list.
   const historyList = currentSpec ? session.entries().reverse() : []
+  const historyShown = displayHistory(historyList, historyQuery, pinnedHistory)
   // A screen still streaming already knows its name and navigation; a
   // destination known up front names itself before the first token.
   const title = (previewSpec && shownPage?.name) || pendingNav?.name || pageName
@@ -6312,26 +6367,52 @@ export function Runtime({
             <Icon name="close" size={16} />
           </Button>
         </div>
+        <div className="history-search">
+          <input
+            ref={historySearchRef}
+            type="search"
+            className="history-search-input"
+            placeholder={t('rt.historySearch')}
+            aria-label={t('rt.historySearch')}
+            value={historyQuery}
+            onChange={(e) => setHistoryQuery(e.target.value)}
+          />
+        </div>
         <ul className="history-list">
-          {historyList.map((e) => (
-            <li key={e.index}>
-              <button
-                type="button"
-                className="history-item"
-                aria-current={e.current ? 'true' : undefined}
-                onClick={() => {
-                  if (restoreAt(e.index, true)) setHistoryOpen(false)
-                }}
-              >
-                <span className="history-badge" data-kind={e.kind}>
-                  {HISTORY_KIND_LABEL[e.kind]}
-                </span>
-                <span className="history-label">{e.label}</span>
-                <time className="history-time">{new Date(e.at).toTimeString().slice(0, 5)}</time>
-                {e.note ? <span className="history-note">{e.note}</span> : null}
-              </button>
-            </li>
-          ))}
+          {historyShown.map((e) => {
+            const pinned = pinnedHistory.has(e.at)
+            return (
+              <li key={e.index} className="history-row">
+                <button
+                  type="button"
+                  className="history-item"
+                  aria-current={e.current ? 'true' : undefined}
+                  onClick={() => {
+                    if (restoreAt(e.index, true)) setHistoryOpen(false)
+                  }}
+                >
+                  <span className="history-badge" data-kind={e.kind}>
+                    {HISTORY_KIND_LABEL[e.kind]}
+                  </span>
+                  <span className="history-label">{e.label}</span>
+                  <time className="history-time">{new Date(e.at).toTimeString().slice(0, 5)}</time>
+                  {e.note ? <span className="history-note">{e.note}</span> : null}
+                </button>
+                <button
+                  type="button"
+                  className="history-pin hit-44"
+                  aria-pressed={pinned}
+                  aria-label={pinned ? t('rt.historyUnpin') : t('rt.historyPin')}
+                  onClick={() => toggleHistoryPin(e.at)}
+                >
+                  <Icon name={pinned ? 'bookmark-fill' : 'bookmark'} size={14} />
+                </button>
+              </li>
+            )
+          })}
+          {historyShown.length === 0 ? (
+            <li className="history-empty">{t('rt.historySearchNone')}</li>
+          ) : null}
         </ul>
         {apiLogRef.current.length > 0 ? (
           <div className="history-api">
