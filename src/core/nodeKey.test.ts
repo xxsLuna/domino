@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { nodeFingerprint, pageStableKeys, stableNodeKey } from './nodeKey'
+import { contentKey, nodeFingerprint, pageStableKeys, stableNodeKey } from './nodeKey'
 import type { CardNode, PageSpec } from './spec'
 
 const page = (id: string, layout: CardNode[]): PageSpec => ({ id, name: id, layout })
@@ -48,6 +48,38 @@ describe('nodeFingerprint', () => {
     const d1: CardNode = { name: 'Table', props: { row: { id: 1 } } }
     const d2: CardNode = { name: 'Table', props: { row: { id: 2 } } }
     expect(nodeFingerprint(d1)).not.toBe(nodeFingerprint(d2))
+  })
+})
+
+describe('contentKey', () => {
+  it('matches a cell whose placement alone differs', () => {
+    const at = btn('a', 'Save', { grid: { x: 0, y: 0, w: 3, h: 1 } })
+    const moved = btn('z9', 'Save', { grid: { x: 9, y: 4, w: 3, h: 1 } })
+    // A reorder is the same cell: id churn and a new slot change neither key.
+    expect(contentKey(moved)).toBe(contentKey(at))
+    expect(contentKey(btn('a', 'Save'))).toBe(contentKey(at))
+  })
+
+  it('is still content: props, bindings and child placements key it', () => {
+    const g = { x: 0, y: 1, w: 12, h: 1 }
+    expect(contentKey(btn('a', 'Save', { grid: g }))).not.toBe(
+      contentKey(btn('a', 'Submit', { grid: g }))
+    )
+    // A CHILD's grid is content — only the cell's OWN placement is ignored.
+    const childGrid: CardNode = {
+      name: 'Card',
+      grid: g,
+      children: [btn('x', 'Edit', { grid: { x: 0, y: 0, w: 3, h: 1 } })]
+    }
+    expect(contentKey(childGrid)).not.toBe(contentKey({ name: 'Card', grid: g, children: [btn('x', 'Edit')] }))
+    // Ids stay invisible at every level, exactly as in nodeFingerprint.
+    expect(contentKey(childGrid)).toBe(
+      contentKey({
+        name: 'Card',
+        grid: { x: 5, y: 5, w: 1, h: 1 },
+        children: [btn('renamed', 'Edit', { grid: { x: 0, y: 0, w: 3, h: 1 } })]
+      })
+    )
   })
 })
 

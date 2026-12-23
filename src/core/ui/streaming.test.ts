@@ -323,30 +323,173 @@ describe('streamView under id churn', () => {
     expect(log).not.toHaveBeenCalledWith(expect.stringContaining('reorder=1'))
   })
 
-  it('a swap of text-less nodes prints no reorder and feeds the undetectable count', () => {
-    // The mis-flag the props-JSON fallback caused, as a case of its own: two
-    // Charts with different props swap slots, and their props JSON would have
-    // "matched" each other's old slot. Text only: neither slot can speak, so
-    // the line carries no reorder token and both land in the floor count.
+  it('a swap of text-less nodes reads through the content keys', () => {
+    // The case the text proxy cannot see: two Charts with different props
+    // swap slots and neither node carries props.text, so the proxy has no
+    // voice (the props-JSON fallback that once "compared" them mis-flagged).
+    // The pair is content-identical minus placement, so the content keys see
+    // the move: the swap absorbs (the old page holds until the strict spec
+    // lands the new order) and the fingerprint verdict rides the reorder
+    // line, counted in cells — no text ever reaches either log.
     const dash = spec('leads', [
       cn('Chart', 'c1', 0, { series: 'north' }),
       cn('Chart', 'c2', 1, { series: 'south' }),
       cn('StatCard', 's1', 2)
     ])
-    streamView(dash, spec('leads', [cn('Chart', 'c1', 0, { series: 'north' })])) // re-arm
-    log.mockClear()
-    streamView(
-      dash,
-      spec('leads', [
-        cn('Chart', 'n1', 0, { series: 'south' }),
-        cn('Chart', 'n2', 1, { series: 'north' }),
-        cn('StatCard', 's2', 2)
-      ])
-    )
-    expect(log).toHaveBeenCalledTimes(1)
-    expect(log).toHaveBeenCalledWith(
-      '[domino-churn] page=leads incomingIds=3 prevIds=3 reorder_undetectable=2'
-    )
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    try {
+      streamView(dash, spec('leads', [cn('Chart', 'c1', 0, { series: 'north' })])) // re-arm
+      log.mockClear()
+      const v = streamView(
+        dash,
+        spec('leads', [
+          cn('Chart', 'n1', 0, { series: 'south' }),
+          cn('Chart', 'n2', 1, { series: 'north' }),
+          cn('StatCard', 's2', 2)
+        ])
+      )
+      // Absorbed whole: the preview keeps the old page, nothing doubled.
+      expect(page(v.spec).layout.map((n) => n.id)).toEqual(['c1', 'c2', 's1'])
+      expect(v.pending).toBeUndefined()
+      expect(v.hidden).toBeUndefined()
+      // The proxy line has no slots to speak of; the reorder line decides.
+      expect(log).toHaveBeenCalledTimes(1)
+      expect(log).toHaveBeenCalledWith(
+        '[domino-churn] page=leads incomingIds=3 prevIds=3 reorder_undetectable=0'
+      )
+      expect(info).toHaveBeenCalledTimes(1)
+      expect(info).toHaveBeenCalledWith('[domino-churn] reorder page=leads moved=2')
+    } finally {
+      info.mockRestore()
+    }
+  })
+
+  it('absorbs a pure reorder across the whole stream and counts it once', () => {
+    // The #39 residual risk: same names, same count, order only changed, ids
+    // re-drawn. Index pairing would write each card's new version onto
+    // ANOTHER card's slot while its old self still shows in its own — the
+    // moved card twice, the last one missing, for a beat. Absorbing holds
+    // the old page at every stage of the stream; the new order arrives with
+    // the strict spec at landing. The counter counts cells whose content
+    // sits at another slot (here: the swapped ends; the held middle is none).
+    const board = spec('leads', [
+      cn('LeadCard', 'o1', 0, { text: 'A' }),
+      cn('LeadCard', 'o2', 1, { text: 'B' }),
+      cn('LeadCard', 'o3', 2, { text: 'C' })
+    ])
+    const sorted = [
+      cn('LeadCard', 'n3', 0, { text: 'C' }),
+      cn('LeadCard', 'n2', 1, { text: 'B' }),
+      cn('LeadCard', 'n1', 2, { text: 'A' })
+    ]
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    try {
+      streamView(board, spec('leads', [cn('LeadCard', 'o1', 0, { text: 'A' })])) // re-arm
+      log.mockClear()
+      for (const upto of [1, 2, 3]) {
+        const v = streamView(board, spec('leads', sorted.slice(0, upto)))
+        expect(page(v.spec).layout.map((n) => n.id)).toEqual(['o1', 'o2', 'o3'])
+        expect(mispaired(v, board)).toBe(0)
+        expect(v.pending).toBeUndefined() // nothing blanks before the landing
+        expect(v.hidden).toBeUndefined()
+      }
+      expect(log).toHaveBeenCalledTimes(1) // still one episode line…
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining('incomingIds=2 prevIds=3 reorder_undetectable=0')
+      )
+      expect(log).not.toHaveBeenCalledWith(expect.stringContaining('reorder=1'))
+      // …and one reorder line, on the same throttle gate. The line printed
+      // when TWO cards had streamed — moved counts the cells observed on
+      // another slot then (the first card only: the swap's other half was
+      // still the streaming tail), a lower bound like the undetectable floor.
+      expect(info).toHaveBeenCalledTimes(1)
+      expect(info).toHaveBeenCalledWith('[domino-churn] reorder page=leads moved=1')
+    } finally {
+      info.mockRestore()
+    }
+  })
+
+  it('a reorder that also edits content pairs positionally and counts nothing', () => {
+    // The safety rule against reading an edit as a move: same cards, other
+    // order, but one card's text changed too — the content-key bijection
+    // breaks, so nothing absorbs. The existing positional pairing runs and
+    // the reorder line stays silent.
+    const board = spec('leads', [
+      cn('LeadCard', 'o1', 0, { text: 'A' }),
+      cn('LeadCard', 'o2', 1, { text: 'B' }),
+      cn('LeadCard', 'o3', 2, { text: 'C' })
+    ])
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    try {
+      streamView(board, spec('leads', [cn('LeadCard', 'o1', 0, { text: 'A' })])) // re-arm
+      log.mockClear()
+      const v = streamView(
+        board,
+        spec('leads', [
+          cn('LeadCard', 'n3', 0, { text: 'C!' }),
+          cn('LeadCard', 'n2', 1, { text: 'B' }),
+          cn('LeadCard', 'n1', 2, { text: 'A' })
+        ])
+      )
+      // Existing path: the name-prefix pairing, streaming tail kept whole.
+      expect(page(v.spec).layout.map((n) => n.id)).toEqual(['n3', 'n2', 'o3'])
+      expect(v.pending).toBeUndefined()
+      expect(log).toHaveBeenCalledTimes(1)
+      expect(log).toHaveBeenCalledWith(
+        '[domino-churn] page=leads incomingIds=3 prevIds=3 reorder_undetectable=0'
+      )
+      expect(info).not.toHaveBeenCalled()
+    } finally {
+      info.mockRestore()
+    }
+  })
+
+  it('a churn that adds or deletes a block keeps the existing path', () => {
+    // No content-key bijection (an added block has no twin) and no shift of
+    // survivors (a tail deletion) both leave the name-sequence pairing
+    // untouched and the reorder line silent.
+    const board = spec('leads', [
+      cn('LeadCard', 'o1', 0, { text: 'A' }),
+      cn('LeadCard', 'o2', 1, { text: 'B' })
+    ])
+    const board3 = spec('leads', [
+      cn('LeadCard', 'o1', 0, { text: 'A' }),
+      cn('LeadCard', 'o2', 1, { text: 'B' }),
+      cn('LeadCard', 'o3', 2, { text: 'C' })
+    ])
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    try {
+      // Reorder-shaped stream PLUS a new block: nothing pairs, all appends.
+      streamView(board, spec('leads', [cn('LeadCard', 'o1', 0, { text: 'A' })])) // re-arm
+      log.mockClear()
+      const added = streamView(
+        board,
+        spec('leads', [
+          cn('LeadCard', 'n2', 0, { text: 'B' }),
+          cn('LeadCard', 'n1', 1, { text: 'A' }),
+          cn('Banner', 'b2', 2, { text: 'Saved' })
+        ])
+      )
+      expect(page(added.spec).layout.map((n) => n.id)).toEqual(['o1', 'o2', 'n2', 'n1', 'b2'])
+      expect(added.pending?.id).toBe('b2')
+      expect(info).not.toHaveBeenCalled()
+      // Tail deletion: survivors hold their slots — a plain churn pairs, the
+      // removed card keeps showing until the strict spec lands.
+      streamView(board3, spec('leads', [cn('LeadCard', 'o1', 0, { text: 'A' })])) // re-arm
+      log.mockClear()
+      const deleted = streamView(
+        board3,
+        spec('leads', [
+          cn('LeadCard', 'n1', 0, { text: 'A' }),
+          cn('LeadCard', 'n2', 1, { text: 'B' })
+        ])
+      )
+      expect(page(deleted.spec).layout.map((n) => n.id)).toEqual(['n1', 'o2', 'o3'])
+      expect(deleted.pending).toBeUndefined()
+      expect(info).not.toHaveBeenCalled()
+    } finally {
+      info.mockRestore()
+    }
   })
 
   it('flags a moved text that differs only by whitespace', () => {

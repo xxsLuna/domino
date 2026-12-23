@@ -31,16 +31,23 @@ function canonical(value: unknown): unknown {
   return value
 }
 
-/** The node with its id stripped at every level (props kept as content). */
-function stripped(node: CardNode): Record<string, unknown> {
+const OMIT_ID = ['id']
+/** A cell's own placement is not content for a content key (see `contentKey`). */
+const OMIT_ID_GRID = ['id', 'grid']
+
+/**
+ * The node with the listed top-level keys stripped (ids at every level,
+ * props kept as content).
+ */
+function stripped(node: CardNode, omit: readonly string[]): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   const src = node as unknown as Record<string, unknown>
   for (const k of Object.keys(src).sort()) {
-    if (k === 'id') continue
+    if (omit.includes(k)) continue
     const v = src[k]
     out[k] =
       k === 'children' && Array.isArray(v)
-        ? v.map((c) => stripped(c as CardNode))
+        ? v.map((c) => stripped(c as CardNode, OMIT_ID))
         : canonical(v)
   }
   return out
@@ -48,7 +55,19 @@ function stripped(node: CardNode): Record<string, unknown> {
 
 /** Content fingerprint of one node: equal iff the subtrees are equal minus node ids. */
 export function nodeFingerprint(node: CardNode): string {
-  return hashContext(stripped(node))
+  return hashContext(stripped(node, OMIT_ID))
+}
+
+/**
+ * Placement-free content fingerprint: the node minus its id and its own grid
+ * — what a cell IS, not where it sits. Two cells share it exactly when their
+ * content is identical and only their placement differs, the match that
+ * tells a same-page reorder (identical cells, other order) from an edit
+ * (content moved). A child's `grid`, if any, stays content: only the cell's
+ * own placement is placement here.
+ */
+export function contentKey(node: CardNode): string {
+  return hashContext(stripped(node, OMIT_ID_GRID))
 }
 
 /**
