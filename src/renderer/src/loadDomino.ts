@@ -80,6 +80,17 @@ export class DominoLoadError extends Error {
   }
 }
 
+/**
+ * The file itself reached this app, and its screens still cannot be drawn
+ * from it: a received name that is not *.domino, a body the parser refuses,
+ * a text past the size cap, a stream the native reader could not open. The
+ * shell's hand-off paths (Android intent, double-click, a drop) answer this
+ * with the guidance dialog — the system hand-off alone left the app silently
+ * sitting on Welcome (issue #33) — while plain transport failures (a fetch
+ * that never delivered anything) stay a plain banner.
+ */
+export class UnopenableDominoError extends DominoLoadError {}
+
 export async function loadDominoText(source: DominoSource): Promise<string> {
   switch (source.type) {
     case 'text':
@@ -136,7 +147,7 @@ async function loadUrl(raw: string): Promise<string> {
         )
       const text = await readTextCapped(res, MAX_DOMINO_CHARS)
       if (text.length >= MAX_DOMINO_CHARS) {
-        throw new DominoLoadError(t('load.tooBig', { max: MAX_DOMINO_CHARS }))
+        throw new UnopenableDominoError(t('load.tooBig', { max: MAX_DOMINO_CHARS }))
       }
       return text
     }
@@ -172,15 +183,15 @@ async function loadNativeDocument(url: string): Promise<string> {
   } catch (err) {
     const msg = (err as Error).message ?? String(err)
     if (msg.includes('TOO_BIG')) {
-      throw new DominoLoadError(t('load.tooBigUrl', { max: MAX_DOMINO_CHARS, url }))
+      throw new UnopenableDominoError(t('load.tooBigUrl', { max: MAX_DOMINO_CHARS, url }))
     }
-    throw new DominoLoadError(t('load.docFail'), [], msg)
+    throw new UnopenableDominoError(t('load.docFail'), [], msg)
   }
   if (!DOMINO_NAME.test(doc.name)) {
-    throw new DominoLoadError(t('load.notDomino', { name: doc.name }))
+    throw new UnopenableDominoError(t('load.notDomino', { name: doc.name }))
   }
   if (doc.text.length >= MAX_DOMINO_CHARS) {
-    throw new DominoLoadError(t('load.tooBigUrl', { max: MAX_DOMINO_CHARS, url }))
+    throw new UnopenableDominoError(t('load.tooBigUrl', { max: MAX_DOMINO_CHARS, url }))
   }
   return doc.text
 }
@@ -226,7 +237,7 @@ async function fetchRemote(url: string): Promise<string> {
     )
   const text = await readTextCapped(res, MAX_DOMINO_CHARS)
   if (text.length >= MAX_DOMINO_CHARS) {
-    throw new DominoLoadError(t('load.tooBigUrl', { max: MAX_DOMINO_CHARS, url }))
+    throw new UnopenableDominoError(t('load.tooBigUrl', { max: MAX_DOMINO_CHARS, url }))
   }
   return text
 }
@@ -308,8 +319,9 @@ export async function loadAndParse(source: DominoSource): Promise<LoadedDomino> 
       ...(result.errors.length > shown.length ? [t('load.parseMore', { n: result.errors.length - shown.length })] : [])
     ].join('\n')
     // The phrase says the file is unparseable; the per-line findings — the
-    // parser's own wording — open under it as the technical line.
-    throw new DominoLoadError(
+    // parser's own wording — open under it as the technical line. The file
+    // is here and still has no screens: an unopenable hand-off.
+    throw new UnopenableDominoError(
       t('load.parseFailShort'),
       result.errors,
       t('load.parseFail', { name: '.domino', detail })

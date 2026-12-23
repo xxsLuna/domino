@@ -12,6 +12,8 @@
  *   FAIL-5  the turn a CONFIRMED REBUILD starts is user-started too: it gets
  *           the same one automatic retry (the Galaxy S23 stall case) before
  *           the exhausted banner.
+ *   FAIL-6  the retry's backoff keeps the phone status pill mounted with the
+ *           counted line, whole at 360px (issue #33).
  */
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
 import { login, mockPost, openExample, seedMockLlm, stats, waitForQuietStats } from './helpers'
@@ -268,5 +270,58 @@ test.describe('failure recovery', () => {
       .poll(async () => (await metrics(page)).pregenFailed, { timeout: 30_000 })
       .toBeGreaterThanOrEqual(2)
     expect((await metrics(page)).pregenCancelled).toBe(0)
+  })
+})
+
+test.describe('the retry stays visible through the backoff (phone width)', () => {
+  test.use({ viewport: { width: 360, height: 780 } })
+
+  test.afterEach(async ({ request }) => {
+    await mockPost(request, 'mock-reset')
+  })
+
+  test('the phone pill survives the wait, counts the retry, and never clips', async ({
+    page,
+    request
+  }) => {
+    // FAIL-6 (issue #33): the automatic retry used to UNMOUNT the status for
+    // its whole 1s backoff — the press looked dead exactly when it was being
+    // answered. The pill must stand through the wait with the counted line,
+    // and that line must survive a 360px viewport whole.
+    await seedMockLlm(page)
+    await openExample(page)
+    await login(page)
+    await page.getByRole('button', { name: /^Leads/ }).click()
+    await settledOn(page, 'Leads')
+    await waitForQuietStats(request)
+    await resetMetrics(page)
+
+    await mockPost(request, 'mock-fail', { status: 400, calls: 20, scope: 'live' })
+    await page.getByPlaceholder('Search by name or company…').fill('acme-gap')
+    await page.keyboard.press('Enter')
+
+    // One sample of the backoff window must carry all three guarantees at
+    // once: the counted retry line, the pill inside the viewport, and no
+    // ellipsis clipping. (Any single rAF that sees them ends the watch.)
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(() => {
+            const pill = document.querySelector('.turn-status')
+            if (!pill) return 'unmounted'
+            const b = pill.getBoundingClientRect()
+            if (b.left < 0 || b.right > window.innerWidth) return 'outside'
+            if (pill.scrollWidth > pill.clientWidth + 1) return 'clipped'
+            return (pill.textContent ?? '').includes('다시 시도 중… (1/1)') ? 'ok' : 'wrong-text'
+          }),
+        { timeout: 20_000 }
+      )
+      .toBe('ok')
+
+    // The rest of the contract is untouched: after attempt + the one retry
+    // the exhausted banner paints, and the counter saw exactly one retry.
+    await expect(alert(page)).toContainText('화면을 만들지 못했습니다', { timeout: 25_000 })
+    await expect(alert(page)).toContainText('자동 재시도도 실패했습니다')
+    expect((await metrics(page)).pressRetries).toBe(1)
   })
 })

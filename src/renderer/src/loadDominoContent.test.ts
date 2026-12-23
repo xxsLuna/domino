@@ -41,7 +41,9 @@ vi.mock('./nativeDocument', async (importOriginal) => {
   }
 })
 
-const { DominoLoadError, loadAndParse, MAX_DOMINO_CHARS } = await import('./loadDomino')
+const { DominoLoadError, UnopenableDominoError, loadAndParse, MAX_DOMINO_CHARS } = await import(
+  './loadDomino'
+)
 const { isNativeDocumentUrl } = await import('./nativeDocument')
 
 const FILE = ['[meta]', 'name = Shop', 'home = main', '[pages]', 'main = Main'].join('\n')
@@ -107,6 +109,37 @@ describe('loadDomino document hand-off', () => {
       loadAndParse({ type: 'url', url: 'content://x/documents/crm.domino' })
     ).rejects.toThrow('load.desktopOnly')
     mock.native = true
+  })
+
+  it('every hand-off refusal that leaves the file unopenable raises the dialog class', async () => {
+    // The My Files case (issue #33): the file reached the app and still has
+    // no screens — name refused, unreadable stream, size cap. Each must
+    // arrive as UnopenableDominoError so the shell answers with the dialog.
+    const cases: Array<{ doc: { name: string; text: string } | Error; key: string }> = [
+      { doc: { name: 'notes.txt', text: 'hello' }, key: 'load.notDomino' },
+      { doc: new Error('READ_FAIL:unreadable uri'), key: 'load.docFail' },
+      { doc: new Error('TOO_BIG'), key: 'load.tooBigUrl' },
+      { doc: { name: 'junk.domino', text: '[api]\n' }, key: 'load.parseFailShort' }
+    ]
+    for (const c of cases) {
+      mock.doc = c.doc
+      const err = await loadAndParse({ type: 'url', url: 'content://x/documents/f' }).catch(
+        (e: unknown) => e
+      )
+      expect(err, c.key).toBeInstanceOf(UnopenableDominoError)
+      expect((err as Error).message, c.key).toBe(c.key)
+    }
+  })
+
+  it('desktop-only is NOT the dialog case: it is a platform answer, not a bad file', async () => {
+    mock.native = false
+    mock.doc = { name: 'crm.domino', text: FILE }
+    const err = await loadAndParse({ type: 'url', url: 'content://x/documents/crm.domino' }).catch(
+      (e: unknown) => e
+    )
+    mock.native = true
+    expect(err).toBeInstanceOf(DominoLoadError)
+    expect(err).not.toBeInstanceOf(UnopenableDominoError)
   })
 })
 

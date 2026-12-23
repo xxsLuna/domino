@@ -296,6 +296,14 @@ const MAX_CLICK_PREGEN_SESSION = 6
  */
 const PRESS_RETRY_DELAY_MS = 1_000
 
+/**
+ * The automatic re-runs one failed press gets (the engine's own transient
+ * retry is spent inside each attempt). One: enough for a blip, short enough
+ * that a real outage still says so within seconds. The status line counts
+ * against it ("retrying (1/1)"), so the wait reads as a plan, not a hang.
+ */
+const PRESS_RETRY_LIMIT = 1
+
 export function Runtime({
   loaded,
   config,
@@ -510,6 +518,13 @@ export function Runtime({
   const [pendingNav, setPendingNav] = useState<PendingDestination | null>(null)
   const [streaming, setStreaming] = useState(false)
   const [status, setStatus] = useState('')
+  /**
+   * The automatic press-retry's own line ("retrying (n/max)"), set the moment
+   * the backoff begins and kept through the retry's stream. The turn's status
+   * area (desktop bar + phone pill) stays mounted while this stands, so the
+   * second attempt never looks like a press that died silently (issue #33).
+   */
+  const [retryNote, setRetryNote] = useState<string | null>(null)
   const [error, setError] = useState<BannerError | null>(null)
   const [canBack, setCanBack] = useState(false)
   const [canForward, setCanForward] = useState(false)
@@ -803,6 +818,7 @@ export function Runtime({
     setPreviewSpec(null)
     setPendingNav(null)
     setStatus('')
+    setRetryNote(null) // an interrupted lane ends any waiting press-retry too
     cancelGauge()
     // The interrupted turn's finally is now orphaned (guard skips it), so a
     // queued edit that was waiting on this lane must be drained from here.
@@ -2201,6 +2217,11 @@ export function Runtime({
    * user navigated away from is never resurrected (the lane guard), and one
    * the user cancelled never reaches the retry path at all: a stop is an
    * answer of its own.
+   *
+   * The backoff is shown, not silent: from the moment the retry is scheduled
+   * until the second attempt ends, the turn status area stays mounted as
+   * "retrying (n/max)" (issue #33 — the pill used to unmount for the whole
+   * wait, making a retrying press look dead).
    */
   const runUserTurn = useCallback(
     async (
@@ -2214,6 +2235,10 @@ export function Runtime({
       const canRetry = !needsApiKey(config)
       const outcome = await runPressWithRetry({
         attempt: async (isRetry) => {
+          // A fresh pass clears any wait-phase note an earlier press left;
+          // the retry's own note is set below and stands until the policy
+          // ends (the second attempt keeps showing it over the status line).
+          if (!isRetry) setRetryNote(null)
           const r = await runTurn(
             prompt,
             cacheKey,
@@ -2228,13 +2253,18 @@ export function Runtime({
         },
         delayMs: PRESS_RETRY_DELAY_MS,
         wait: (ms) => sleep(ms),
+        onRetryWait: () =>
+          setRetryNote(t('rt.retryingCount', { n: PRESS_RETRY_LIMIT, max: PRESS_RETRY_LIMIT })),
         onRetry: () => {
           turnMetrics.record('pressRetries')
-          setStatus(t('rt.retryingPress'))
         },
         laneTaken: () => turnSeq.current !== seqAtFailure,
         allowRetry: canRetry
       })
+      // The wait-phase note ends with the policy while our turn still owns
+      // the lane; a lane handed to a newer press is cleared by that press's
+      // own first attempt (above), so no stale note can outlive the retry.
+      if (turnSeq.current === seqAtFailure) setRetryNote(null)
       if (press && outcome === 'applied') turnMetrics.record('pressAnsweredLive')
       return outcome
     },
@@ -2270,6 +2300,7 @@ export function Runtime({
     setPreviewSpec(null)
     setPendingNav(null)
     setStatus('')
+    setRetryNote(null) // the click leaves the retrying state too, at once
     cancelGauge()
     // A stopped edit must not hold the lane either: drain any queued request.
     if (turnKindRef.current === 'edit') clearEditHighlight()
@@ -3836,6 +3867,7 @@ export function Runtime({
       setStreaming(true)
       setError(null)
       setStatus(t('rt.generating'))
+      setRetryNote(null) // claiming the lane ends any waiting press-retry note
       startGauge()
       if (dest) {
         setPendingNav(dest)
@@ -5360,7 +5392,9 @@ export function Runtime({
           </TextField>
         </form>
         <div className="app-bar-actions">
-          {streaming ? (
+          {/* The live-turn state stays mounted across the press-retry's
+              backoff too (retryNote): a waiting retry keeps its line. */}
+          {streaming || retryNote !== null ? (
             <>
               <span
                 className="flex items-center gap-2 text-xs text-muted hide-phone"
@@ -5369,21 +5403,25 @@ export function Runtime({
               >
                 <Spinner size="sm" />
                 <span className="status-text hide-phone">
-                  {receiving || status || t('rt.generating')}
+                  {retryNote || receiving || status || t('rt.generating')}
                 </span>
               </span>
               {/* Stop this turn — where the turn's own state already sits.
                   Specific accessible name, subdued danger look: it must not
-                  read as a normal secondary action. */}
-              <Button
-                size="sm"
-                variant="outline"
-                className="turn-cancel hide-phone text-danger"
-                aria-label={t('rt.cancelTurn')}
-                onPress={cancelTurn}
-              >
-                {t('common.cancel')}
-              </Button>
+                  read as a normal secondary action. Only while a turn
+                  actually streams: during the retry's backoff there is
+                  nothing to abort. */}
+              {streaming ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="turn-cancel hide-phone text-danger"
+                  aria-label={t('rt.cancelTurn')}
+                  onPress={cancelTurn}
+                >
+                  {t('common.cancel')}
+                </Button>
+              ) : null}
             </>
           ) : null}
           {lastUsage !== null ? (
@@ -5498,22 +5536,27 @@ export function Runtime({
       </header>
       {/* Phones: the bar is too narrow for a status line — a floating pill
           under it carries the same live text so a 15s turn never looks dead,
-          and the same Stop control the desktop bar carries. */}
-      {streaming ? (
+          and the same Stop control the desktop bar carries. The press-retry's
+          backoff keeps this pill mounted with its "retrying (n/max)" line. */}
+      {streaming || retryNote !== null ? (
         <div className="turn-status phone-only">
           <span className="flex items-center gap-2" role="status" aria-live="polite">
             <Spinner size="sm" />
-            <span>{receiving || status || t('rt.generating')}</span>
+            <span className="turn-status-text">
+              {retryNote || receiving || status || t('rt.generating')}
+            </span>
           </span>
-          <Button
-            size="sm"
-            variant="outline"
-            className="turn-cancel text-danger"
-            aria-label={t('rt.cancelTurn')}
-            onPress={cancelTurn}
-          >
-            {t('common.cancel')}
-          </Button>
+          {streaming ? (
+            <Button
+              size="sm"
+              variant="outline"
+              className="turn-cancel text-danger"
+              aria-label={t('rt.cancelTurn')}
+              onPress={cancelTurn}
+            >
+              {t('common.cancel')}
+            </Button>
+          ) : null}
         </div>
       ) : null}
 
