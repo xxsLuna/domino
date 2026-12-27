@@ -88,6 +88,20 @@ describe('webVault session-only secrets', () => {
     expect(await vault.storage.get('domino:llm-config')).not.toContain('sk-super-secret-123')
     expect(vault.controls.hasSecrets()).toBe(false)
   })
+
+  it('a non-JSON set() of a secret-carrying key is dropped, never stored raw (#129)', async () => {
+    const { kv, store } = fakeKv()
+    const vault = createWebVault(kv)
+    await vault.storage.set('domino:llm-config', CONFIG)
+    // The old build stored an unparseable write WHOLE — a blob that may
+    // spell a key out — while its comment promised no secret would survive
+    // a reload. Behavior now matches the promise: the write is discarded,
+    // exactly the way migration discards an unparseable stored config.
+    await vault.storage.set('domino:llm-config', 'sk-super-secret-123 broken{')
+    expect(store.has('domino:llm-config')).toBe(false)
+    expect(await vault.storage.get('domino:llm-config')).toBeNull()
+    expect(vault.controls.hasSecrets()).toBe(false)
+  })
 })
 
 describe('webVault migration of plaintext left by older builds', () => {
@@ -177,6 +191,33 @@ describe('webVault locking (idle + manual)', () => {
     await vault.storage.set('domino:llm-config', CONFIG)
     vault.checkIdle(Date.now() + 10_000_000)
     expect(vault.controls.hasSecrets()).toBe(true)
+  })
+
+  it('storing a secret — apiKey or token — restarts the idle clock (#129)', async () => {
+    vi.useFakeTimers({ now: Date.UTC(2026, 0, 1) })
+    try {
+      const { kv } = fakeKv()
+      const vault = createWebVault(kv)
+      vault.controls.setIdleMinutes(5)
+      // Four quiet minutes, THEN the key is entered. The idle age counts
+      // from the entry, not from the silence before it — the unfixed vault
+      // read this key as already four minutes old and locked below.
+      vi.advanceTimersByTime(4 * 60_000)
+      await vault.storage.set('domino:llm-config', CONFIG)
+      vi.advanceTimersByTime(4 * 60_000 + 59_000) // the key is 4:59 old, not 8:59
+      vault.checkIdle()
+      expect(vault.controls.hasSecrets()).toBe(true)
+      // The token/sessionvars path is a secret store too, same clock rule.
+      await vault.storage.set('domino:token:CRM|https://x', 'jwt-abc')
+      vault.checkIdle()
+      expect(vault.controls.hasSecrets()).toBe(true)
+      // And it does expire the normal way: five quiet minutes lock it.
+      vi.advanceTimersByTime(5 * 60_000)
+      vault.checkIdle()
+      expect(vault.controls.hasSecrets()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('idle setting: default 10, junk falls back, valid values stick', () => {

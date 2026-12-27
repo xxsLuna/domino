@@ -245,20 +245,28 @@ export function createWebVault(plain: PlainKv): WebVault {
         const parsed = JSON.parse(value) as Record<string, unknown>
         if (typeof parsed.apiKey === 'string' && parsed.apiKey !== '') {
           memory.set(key, parsed.apiKey)
+          // Storing a secret is an interaction: the idle clock restarts here
+          // too, or a key typed after a long quiet stretch would be wiped by
+          // the very next idle check as if it had been waiting since then.
+          lastActivityAt = Date.now()
         } else {
           memory.delete(key)
         }
         plain.setItem(key, withoutApiKey(parsed))
       } catch {
-        // Not JSON this code wrote: store it minus nothing, but no secret
-        // may survive a reload from a path that cannot prove it is clean.
+        // Unparseable — and an unparseable blob may still spell a key out in
+        // plain text, so it is dropped the way migration drops junk rather
+        // than stored whole: nothing secret-bearing survives this write in
+        // memory or in storage, and the key-less read answers honestly.
         memory.delete(key)
-        plain.setItem(key, value)
+        plain.removeItem(key)
       }
       return
     }
     if (isWholeValueSecret(key)) {
       memory.set(key, value)
+      // Same clock rule as the apiKey path: storing a token refreshes idle.
+      lastActivityAt = Date.now()
       // A legacy plaintext copy from an older build must not linger.
       plain.removeItem(key)
       return

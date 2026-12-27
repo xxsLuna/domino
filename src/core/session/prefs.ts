@@ -186,16 +186,39 @@ export function historyPinsKey(dominoId: string, loggedIn: boolean): string {
 /** Rows one domino may pin; beyond this the oldest pin falls off on the next save. */
 export const MAX_HISTORY_PINS = 20
 
+/** `<at>-<collision-seq>` — the shape a pin id must have (see Snapshot.id). */
+const PIN_ID = /^(\d+)-(\d+)$/
+
 /**
- * The pinned moments' `at` timestamps (the identity a persisted moment keeps
- * across restarts). Anything unreadable reads as "nothing pinned" — a broken
- * pins key must never take the drawer down with it.
+ * One stored pin item → canonical id, or null to drop it. Strings are the
+ * format since #129; a bare integer is a pre-#129 pin — the moment's `at`,
+ * which collided whenever two moments shared a millisecond — and migrates to
+ * `<at>-0`, the id a pre-id stack mints for the first moment of that ms.
+ */
+function pinIdOf(item: unknown): string | null {
+  if (typeof item === 'string' && PIN_ID.test(item)) return item
+  if (typeof item === 'number' && Number.isInteger(item) && item >= 0) return `${item}-0`
+  return null
+}
+
+/** Ascending by creation ms, then by the in-millisecond collision counter. */
+function comparePinIds(a: string, b: string): number {
+  const pa = PIN_ID.exec(a)!
+  const pb = PIN_ID.exec(b)!
+  return Number(pa[1]) - Number(pb[1]) || Number(pa[2]) - Number(pb[2])
+}
+
+/**
+ * The pinned moments' entry ids (the identity a persisted moment keeps across
+ * restarts — see Snapshot.id; the bare-`at` pins of older builds migrate on
+ * read). Anything unreadable reads as "nothing pinned" — a broken pins key
+ * must never take the drawer down with it.
  */
 export async function loadHistoryPins(
   storage: KeyValueStorage,
   dominoId: string,
   loggedIn: boolean
-): Promise<number[]> {
+): Promise<string[]> {
   let raw: string | null
   try {
     raw = await storage.get(historyPinsKey(dominoId, loggedIn))
@@ -207,7 +230,8 @@ export async function loadHistoryPins(
     const parsed: unknown = JSON.parse(raw)
     if (!Array.isArray(parsed)) return []
     return parsed
-      .filter((x): x is number => typeof x === 'number' && Number.isInteger(x))
+      .map(pinIdOf)
+      .filter((x): x is string => x !== null)
       .slice(-MAX_HISTORY_PINS)
   } catch {
     return []
@@ -215,17 +239,21 @@ export async function loadHistoryPins(
 }
 
 /**
- * Store the pinned set (deduped, ascending, capped). An empty set removes the
- * key instead of writing `[]`, so a domino with no pins leaves no trace.
+ * Store the pinned set (deduped, ascending, capped; ids in the format
+ * loadHistoryPins returns — pre-#129 bare-`at` items are migrated on the
+ * way). An empty set removes the key instead of writing `[]`, so a domino
+ * with no pins leaves no trace.
  */
 export async function saveHistoryPins(
   storage: KeyValueStorage,
   dominoId: string,
   loggedIn: boolean,
-  pins: number[]
+  pins: Array<string | number>
 ): Promise<void> {
   const key = historyPinsKey(dominoId, loggedIn)
-  const clean = [...new Set(pins.filter((x) => Number.isInteger(x)))].sort((a, b) => a - b)
+  const clean = [...new Set(pins.map(pinIdOf).filter((x): x is string => x !== null))].sort(
+    comparePinIds
+  )
   if (clean.length === 0) {
     await storage.remove(key)
     return

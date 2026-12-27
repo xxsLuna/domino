@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   MAX_HISTORY,
   SessionStore,
@@ -544,5 +544,88 @@ describe('SessionStore record identity and cache eviction', () => {
     s.cacheClear()
     expect(s.cacheSize).toBe(0)
     expect(s.historySize).toBe(0)
+  })
+})
+
+describe('SessionStore moment identity (#129)', () => {
+  const mem = (initial: Record<string, string> = {}) => {
+    const m = new Map(Object.entries(initial))
+    return {
+      m,
+      async get(k: string) {
+        return m.get(k) ?? null
+      },
+      async set(k: string, v: string) {
+        m.set(k, v)
+      },
+      async remove(k: string) {
+        m.delete(k)
+      }
+    }
+  }
+  const key = historyKey('crm', true)
+
+  it('mints one id per moment INSIDE a millisecond — pins cannot collide', () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1700)
+    try {
+      const s = new SessionStore()
+      s.push(spec('a'))
+      s.push(spec('b'))
+      s.push(spec('c'))
+      expect(s.entries().map((e) => e.id)).toEqual(['1700-0', '1700-1', '1700-2'])
+    } finally {
+      now.mockRestore()
+    }
+  })
+
+  it('replaceTop keeps the moment its id was minted for', () => {
+    const s = new SessionStore()
+    s.push(spec('a'))
+    s.push(spec('b'))
+    const second = s.entries()[1].id
+    expect(s.replaceTop(1, spec('c'), { note: 'later render of the same press' })).toBe(true)
+    expect(s.entries()[1].id).toBe(second)
+    expect(s.entries()[0].id).not.toBe(second)
+  })
+
+  it('ids persist and come back unchanged across a restart', async () => {
+    const storage = mem()
+    const a = new SessionStore()
+    a.attach(storage, key, { debounceMs: 0 })
+    a.push(spec('a'))
+    a.push(spec('b'))
+    const ids = a.entries().map((e) => e.id)
+    await a.flush()
+    const stored = JSON.parse(storage.m.get(key)!) as { stack: Array<{ i?: string }> }
+    expect(stored.stack.map((s) => s.i)).toEqual(ids)
+
+    const b = new SessionStore()
+    b.attach(mem(Object.fromEntries(storage.m)), key)
+    expect(await b.load()).toBe(true)
+    expect(b.entries().map((e) => e.id)).toEqual(ids)
+  })
+
+  it('a payload from before ids re-mints oldest-first — the migrated bare-at pin matches it', async () => {
+    // The pre-#129 stack: two moments in ONE millisecond (the collision the
+    // old `at` identity could not tell apart) and no ids anywhere.
+    const legacy = {
+      v: 1,
+      idx: 1,
+      stack: [
+        { spec: spec('a'), at: 111, kind: 'start', label: 'a' },
+        { spec: spec('b'), at: 111, kind: 'nav', label: 'b' },
+        { spec: spec('c'), at: 222, kind: 'nav', label: 'c' }
+      ]
+    }
+    const storage = mem({ [key]: JSON.stringify(legacy) })
+    const s = new SessionStore()
+    s.attach(storage, key, { debounceMs: 0 })
+    expect(await s.load()).toBe(true)
+    // Oldest first under one mint rule: the FIRST moment of 111 gets `111-0`
+    // — exactly the id a stored pin `111` migrates to in prefs.
+    expect(s.entries().map((e) => e.id)).toEqual(['111-0', '111-1', '222-0'])
+    await s.flush()
+    const rewritten = JSON.parse(storage.m.get(key)!) as { stack: Array<{ i?: string }> }
+    expect(rewritten.stack.map((e) => e.i)).toEqual(['111-0', '111-1', '222-0'])
   })
 })

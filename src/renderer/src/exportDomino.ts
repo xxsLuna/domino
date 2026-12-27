@@ -166,7 +166,6 @@ export async function saveDominoFile(name: string, text: string): Promise<void> 
   // down to the newest leftover (sweepExports, nativeExport).
   try {
     await Share.share({ title: fileName, url: writtenUri, dialogTitle: fileName })
-    console.info(`[domino-export] share=ok dir=exports file=${fileName} cleanup=deleted`)
   } catch (err) {
     // Dismissing the sheet is an answer, not a failure — but it still gets
     // its cleanup; a refusal to delete is noise, not a save failure.
@@ -179,7 +178,18 @@ export async function saveDominoFile(name: string, text: string): Promise<void> 
     console.warn(`[domino-export] share=fail file=${fileName} bytes=${bytes} err=${reasonOf(err)}`)
     throw new DominoSaveError('share', reasonOf(err))
   }
-  await Filesystem.deleteFile({ path: exportPath, directory: Directory.Data }).catch(
-    () => undefined
-  )
+  // The sheet is done; the plaintext copy's life is over. The line reports
+  // what the delete ACTUALLY did — logging `cleanup=deleted` before the
+  // unlink lied whenever the unlink failed (#129), and a file the sweep
+  // will have to catch is worth one honest log line.
+  try {
+    await Filesystem.deleteFile({ path: exportPath, directory: Directory.Data })
+    console.info(`[domino-export] share=ok dir=exports file=${fileName} cleanup=deleted`)
+  } catch (cleanupErr) {
+    // A refusal to delete stays noise, not a save failure: the share itself
+    // succeeded and the boot sweep owns the leftover now.
+    console.info(
+      `[domino-export] share=ok dir=exports file=${fileName} cleanup=left err=${reasonOf(cleanupErr)}`
+    )
+  }
 }

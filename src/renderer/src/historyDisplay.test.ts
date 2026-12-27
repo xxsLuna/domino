@@ -3,8 +3,10 @@ import type { HistoryEntry } from '@core/session/session'
 import { displayHistory, matchesHistoryQuery } from './historyDisplay'
 
 /** One drawer row; callers override what the case is about. */
-function row(over: Partial<HistoryEntry> & { index: number; label: string; at: number }): HistoryEntry {
-  return { pageId: 'dashboard', kind: 'action', current: false, ...over }
+function row(
+  over: Partial<HistoryEntry> & { index: number; label: string; at: number }
+): HistoryEntry {
+  return { id: `${over.at}-0`, pageId: 'dashboard', kind: 'action', current: false, ...over }
 }
 
 // Newest-first, like the drawer receives them from the stack.
@@ -57,15 +59,15 @@ describe('displayHistory', () => {
   })
 
   it('floats a pinned row to the top, everything else keeping its order', () => {
-    expect(displayHistory(list, '', new Set([start.at]))).toEqual([start, orders, edit])
+    expect(displayHistory(list, '', new Set([start.id]))).toEqual([start, orders, edit])
   })
 
   it('keeps multiple pins in their own relative order', () => {
-    expect(displayHistory(list, '', new Set([orders.at, start.at]))).toEqual([orders, start, edit])
+    expect(displayHistory(list, '', new Set([orders.id, start.id]))).toEqual([orders, start, edit])
   })
 
   it('searches pinned rows like any other: they match, float, and drop out', () => {
-    const pinned = new Set([orders.at])
+    const pinned = new Set([orders.id])
     // A query the pinned row matches — it stays on top of the smaller result.
     expect(displayHistory(list, '주문', pinned)).toEqual([orders])
     // A query it does not match — the pin grants no exemption from the filter.
@@ -75,6 +77,6 @@ describe('displayHistory', () => {
   it('applies the pin partition on top of the filtered set', () => {
     // 'dashboard' matches both the start and the edit row; pinning the older
     // start row pulls it over the newer edit row inside the search results.
-    expect(displayHistory(list, 'Dashboard', new Set([start.at]))).toEqual([start, edit])
+    expect(displayHistory(list, 'Dashboard', new Set([start.id]))).toEqual([start, edit])
   })
 })

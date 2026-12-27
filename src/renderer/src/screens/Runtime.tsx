@@ -554,12 +554,21 @@ export function Runtime({
   /** Drawer search box — filters the stack locally, nothing leaves the device. */
   const [historyQuery, setHistoryQuery] = useState('')
   /**
-   * `at` stamps of the pinned moments, reloaded from prefs on every open (the
-   * pins key is partitioned per auth state, and the drawer always shows one
-   * partition's stack). The moment's own timestamp is its identity: a
-   * persisted moment keeps it across restarts, indexes do not.
+   * Entry ids of the pinned moments (Snapshot.id — `at` alone collides
+   * inside one millisecond), reloaded from prefs on every open AND on every
+   * auth flip (see authStateLoggedIn): the pins key is partitioned per auth
+   * state, and the drawer always shows one partition's stack. The moment's
+   * own id is its identity: a persisted moment keeps it across restarts,
+   * indexes do not.
    */
-  const [pinnedHistory, setPinnedHistory] = useState<ReadonlySet<number>>(() => new Set())
+  const [pinnedHistory, setPinnedHistory] = useState<ReadonlySet<string>>(() => new Set())
+  /**
+   * loggedIn as STATE, mirroring loggedInRef. The pin reload below must
+   * re-run when the auth state flips while the drawer is open — a ref read
+   * cannot schedule that, and without it the drawer kept showing the other
+   * partition's pins across a sign-in/sign-out until it was reopened (#129).
+   */
+  const [authStateLoggedIn, setAuthStateLoggedIn] = useState(false)
   const historySearchRef = useRef<HTMLInputElement | null>(null)
   /** The drawer as a dialog: its title node, its own element, and the control
    *  that opened it (focus returns there on close). */
@@ -2894,6 +2903,7 @@ export function Runtime({
       // `skip_if_logged_in = false`: a stored session still signs in again —
       // the app opens signed out (its signed-out view, its login page).
       loggedInRef.current = Boolean(token) && !bootNeedsLogin(domino, Boolean(token))
+      setAuthStateLoggedIn(loggedInRef.current)
       sessionVarsRef.current = loggedInRef.current ? vars : {}
       tokenWarnRef.current = tokenWarn
       schemaBookRef.current = book
@@ -3293,32 +3303,33 @@ export function Runtime({
   useBackHandler(historyOpen, () => setHistoryOpen(false))
 
   // The drawer's pins and query live with the drawer, not the turn machinery:
-  // every open re-reads the pinned moments from prefs (the key is partitioned
-  // per auth state, so an in-memory copy could never be trusted across a
-  // sign-in rebind — the drawer always shows one partition's stack, and this
-  // reads exactly that one), and every close drops the search query so the
-  // next open starts from the full list. A pins read that fails is "nothing
+  // every open — and every auth flip while it is open (authStateLoggedIn) —
+  // re-reads the pinned moments from prefs (the key is partitioned per auth
+  // state, so an in-memory copy could never be trusted across a sign-in
+  // rebind — the drawer always shows one partition's stack, and this reads
+  // exactly that one), and every close drops the search query so the next
+  // open starts from the full list. A pins read that fails is "nothing
   // pinned" — the list itself is already on screen.
   useEffect(() => {
     if (!historyOpen) {
       setHistoryQuery('')
       return
     }
-    void loadHistoryPins(storage, domino.id, loggedInRef.current)
+    void loadHistoryPins(storage, domino.id, authStateLoggedIn)
       .then((list) => setPinnedHistory(new Set(list)))
       .catch(() => undefined)
-  }, [historyOpen, storage, domino.id])
+  }, [historyOpen, authStateLoggedIn, storage, domino.id])
 
   /** Pin/unpin one moment and write the set back, pruned to the live stack. */
   const toggleHistoryPin = useCallback(
-    (at: number): void => {
+    (id: string): void => {
       const next = new Set(pinnedHistory)
-      if (next.has(at)) next.delete(at)
-      else next.add(at)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
       // Moments that fell off the stack (cap, forward truncation) must not
       // squat in the stored set forever.
-      const onStack = new Set(session.entries().map((e) => e.at))
-      const kept = [...next].filter((a) => onStack.has(a))
+      const onStack = new Set(session.entries().map((e) => e.id))
+      const kept = [...next].filter((entryId) => onStack.has(entryId))
       setPinnedHistory(new Set(kept))
       void saveHistoryPins(storage, domino.id, loggedInRef.current, kept).catch(() => undefined)
     },
@@ -3422,6 +3433,9 @@ export function Runtime({
       // Requests of the side being left land into nothing from here on, and
       // this side's fetches never join one of them.
       authEpochRef.current++
+      // Publish the flip for the drawer's pin reload: an auth change under an
+      // open drawer re-reads the pins of the partition now on screen.
+      setAuthStateLoggedIn(loggedIn)
       sourceInflightRef.current.clear()
       apiInflightRef.current.clear()
       cancelPreGen() // background builds were made for the other context
@@ -6380,7 +6394,7 @@ export function Runtime({
         </div>
         <ul className="history-list">
           {historyShown.map((e) => {
-            const pinned = pinnedHistory.has(e.at)
+            const pinned = pinnedHistory.has(e.id)
             return (
               <li key={e.index} className="history-row">
                 <button
@@ -6403,7 +6417,7 @@ export function Runtime({
                   className="history-pin hit-44"
                   aria-pressed={pinned}
                   aria-label={pinned ? t('rt.historyUnpin') : t('rt.historyPin')}
-                  onClick={() => toggleHistoryPin(e.at)}
+                  onClick={() => toggleHistoryPin(e.id)}
                 >
                   <Icon name={pinned ? 'bookmark-fill' : 'bookmark'} size={14} />
                 </button>
