@@ -292,7 +292,7 @@ const MAX_CLICK_PREGEN_BATCH = 2
 const MAX_CLICK_PREGEN_SESSION = 6
 
 /**
- * Backoff before a failed press's one automatic re-run. Short on purpose:
+ * Backoff before a failed press's automatic re-run. Short on purpose:
  * the engine already backed off through its transient retry, so this only
  * has to clear a momentary blip — anything longer and the press would feel
  * broken rather than briefly unlucky.
@@ -300,10 +300,42 @@ const MAX_CLICK_PREGEN_SESSION = 6
 const PRESS_RETRY_DELAY_MS = 1_000
 
 /**
+ * The backoff above as the policy reads it: e2e stretches the wait through
+ * `__dominoPressRetryDelayMs` so the wait phase can be caught, screenshotted
+ * and clicked within a browser round-trip (see e2e/retry-backoff-cancel.spec.ts).
+ * A number, finite and non-negative is honoured; anything else keeps the
+ * shipping delay.
+ */
+function pressRetryDelayMs(): number {
+  const override = (globalThis as { __dominoPressRetryDelayMs?: unknown })
+    .__dominoPressRetryDelayMs
+  return typeof override === 'number' && Number.isFinite(override) && override >= 0
+    ? override
+    : PRESS_RETRY_DELAY_MS
+}
+
+/**
+ * Test seam for the wait-phase line's layout: force BOTH count numbers to
+ * widen the note to the longest string a two-digit budget would ever type
+ * ("retrying (12/12)") — the shipping budget (one) can never show that
+ * itself, and layout probes must size against the widest future case, not
+ * today's narrowest. An integer ≥ 1 is honoured; anything else keeps the
+ * live numbers. The retry BUDGET is untouched — only the display rides it.
+ */
+/** The forced count from the seam, or undefined to keep the live numbers. */
+function forcedNoteCount(): number | undefined {
+  const forced = (globalThis as { __dominoPressRetryNoteCount?: unknown })
+    .__dominoPressRetryNoteCount
+  return typeof forced === 'number' && Number.isInteger(forced) && forced >= 1 ? forced : undefined
+}
+
+/**
  * The automatic re-runs one failed press gets (the engine's own transient
  * retry is spent inside each attempt). One: enough for a blip, short enough
- * that a real outage still says so within seconds. The status line counts
- * against it ("retrying (1/1)"), so the wait reads as a plan, not a hang.
+ * that a real outage still says so within seconds. This constant IS the
+ * policy's budget — it runs the retry loop (`retries` below) and the status
+ * line counts against it ("retrying (1/1)"), so the wait reads as a plan,
+ * not a hang, and display and behaviour cannot drift apart.
  */
 const PRESS_RETRY_LIMIT = 1
 
@@ -331,6 +363,12 @@ export function Runtime({
   } | null>(null)
   /** Cancels the lane's running turn (superseded, interrupted, unmounted). */
   const turnAbortRef = useRef<AbortController | null>(null)
+  /**
+   * The press-retry wait's own controller (see runUserTurn): while a failed
+   * press is backing off there is no live stream to abort, but Stop must
+   * still reach the pending re-run — cancelTurn falls back to this.
+   */
+  const retryAbortRef = useRef<AbortController | null>(null)
   /**
    * Opener actions (writerKey) seen sending a write — even one that then
    * failed, was interrupted or retried, and across restarts: such an action
@@ -2220,12 +2258,15 @@ export function Runtime({
   /**
    * A user-started turn always gets its answer: run the turn, and when that
    * turn fails (the engine's own transient retry is spent by then), re-run
-   * the very same request ONCE after a short backoff. The first attempt's
-   * failure stays invisible — the retry makes it a hiccup, not a banner;
-   * only a spent budget paints one, carrying the full story plus a Retry
-   * control that re-runs it. The budget never exceeds engine retry + this
-   * one retry. A STALL is a failure like any other here: the policy reads
-   * the turn's outcome, not its error class, so an answer-window stall (the
+   * the very same request after a short backoff, up to the budget of
+   * PRESS_RETRY_LIMIT — the constant drives the loop, so the displayed
+   * "(n/max)" can never count against a different budget than the one spent.
+   * The first attempt's failure stays invisible — the retry makes it a
+   * hiccup, not a banner; only a spent budget paints one, carrying the full
+   * story plus a Retry control that re-runs it. The budget never exceeds the
+   * engine's retries plus these automatic ones. A STALL is a failure like
+   * any other here: the policy reads the turn's outcome, not its error
+   * class, so an answer-window stall (the
    * LLMAnswerStallError behind the "stopped answering" banner), a byte stall
    * or a timeout all get the same automatic second attempt.
    *
@@ -2243,7 +2284,10 @@ export function Runtime({
    * The backoff is shown, not silent: from the moment the retry is scheduled
    * until the second attempt ends, the turn status area stays mounted as
    * "retrying (n/max)" (issue #33 — the pill used to unmount for the whole
-   * wait, making a retrying press look dead).
+   * wait, making a retrying press look dead). And the wait is CANCELLABLE
+   * (item 122): the status area's Stop control aborts this attempt's own
+   * controller, so a click during the backoff kills the pending re-run and
+   * the turn ends as 'cancelled' — the stop is the answer.
    */
   const runUserTurn = useCallback(
     async (
@@ -2255,34 +2299,55 @@ export function Runtime({
     ): Promise<TurnOutcome> => {
       let seqAtFailure = -1
       const canRetry = !needsApiKey(config)
-      const outcome = await runPressWithRetry({
-        attempt: async (isRetry) => {
-          // A fresh pass clears any wait-phase note an earlier press left;
-          // the retry's own note is set below and stands until the policy
-          // ends (the second attempt keeps showing it over the status line).
-          if (!isRetry) setRetryNote(null)
-          const r = await runTurn(
-            prompt,
-            cacheKey,
-            opts,
-            isRetry ? t('rt.retryExhausted') : undefined,
-            // First attempt: the retry behind it may still answer, so no
-            // banner. Second attempt: the budget is spent, paint the failure.
-            isRetry ? false : canRetry
-          )
-          seqAtFailure = turnSeq.current
-          return r
-        },
-        delayMs: PRESS_RETRY_DELAY_MS,
-        wait: (ms) => sleep(ms),
-        onRetryWait: () =>
-          setRetryNote(t('rt.retryingCount', { n: PRESS_RETRY_LIMIT, max: PRESS_RETRY_LIMIT })),
-        onRetry: () => {
-          turnMetrics.record('pressRetries')
-        },
-        laneTaken: () => turnSeq.current !== seqAtFailure,
-        allowRetry: canRetry
-      })
+      // The backoff's cancel handle: live attempts carry their own controller
+      // in turnAbortRef (the wait never overlaps one), so this one is only
+      // ever the Stop target while a retry is waiting.
+      const retryAbort = new AbortController()
+      retryAbortRef.current = retryAbort
+      let outcome: TurnOutcome
+      try {
+        outcome = await runPressWithRetry({
+          attempt: async (isRetry) => {
+            // A fresh pass clears any wait-phase note an earlier press left;
+            // the retry's own note is set below and stands until the policy
+            // ends (the second attempt keeps showing it over the status line).
+            if (!isRetry) setRetryNote(null)
+            const r = await runTurn(
+              prompt,
+              cacheKey,
+              opts,
+              isRetry ? t('rt.retryExhausted') : undefined,
+              // First attempt: the retry behind it may still answer, so no
+              // banner. Second attempt: the budget is spent, paint the failure.
+              isRetry ? false : canRetry
+            )
+            seqAtFailure = turnSeq.current
+            return r
+          },
+          delayMs: pressRetryDelayMs(),
+          retries: PRESS_RETRY_LIMIT,
+          wait: (ms, signal) => sleep(ms, signal),
+          signal: retryAbort.signal,
+          onRetryWait: (n) => {
+            // Default: the live pass over the budget ("1/1"); the seam forces
+            // both numbers ("12/12") so layout probes see the widest case.
+            const forced = forcedNoteCount()
+            setRetryNote(
+              t('rt.retryingCount', {
+                n: forced ?? n,
+                max: forced ?? PRESS_RETRY_LIMIT
+              })
+            )
+          },
+          onRetry: () => {
+            turnMetrics.record('pressRetries')
+          },
+          laneTaken: () => turnSeq.current !== seqAtFailure,
+          allowRetry: canRetry
+        })
+      } finally {
+        if (retryAbortRef.current === retryAbort) retryAbortRef.current = null
+      }
       // The wait-phase note ends with the policy while our turn still owns
       // the lane; a lane handed to a newer press is cleared by that press's
       // own first attempt (above), so no stale note can outlive the retry.
@@ -2309,9 +2374,14 @@ export function Runtime({
    * drop, nothing half-drawn is kept, and the answer is never cached.
    * A stop is not a failure: no banner, no automatic press-retry, and the
    * metrics count it as cancelled in its own bucket.
+   *
+   * The backoff's wait has no live stream (item 122), so the Stop click
+   * falls back to the retry wait's own controller: aborting it rejects the
+   * sleep, the policy never starts its re-run, and the turn lands 'cancelled'
+   * like any other stopped turn.
    */
   const cancelTurn = useCallback((): void => {
-    const controller = turnAbortRef.current
+    const controller = turnAbortRef.current ?? retryAbortRef.current
     if (!controller || !cancelTurnSignal(controller)) return
     // The lane stays OWNED (no turnSeq bump): the turn unwinds through its
     // own finally and lands on 'cancelled', not 'failed'. Until that finally
@@ -5396,7 +5466,14 @@ export function Runtime({
           <div className="render-gauge-fill" style={{ width: `${progress}%` }} />
         </div>
       ) : null}
-      <header className="app-bar">
+      {/* The press-retry wait line and its Stop crowd the centered composer
+          at most widths (measured case-by-case in e2e/retry-chip-width.spec.ts),
+          so while waiting the CSS stacking rule under `.app-bar-wait` gives
+          the composer its own bar row; at rest or streaming, the bar keeps
+          its single-row layout. */}
+      <header
+        className={retryNote !== null && !streaming ? 'app-bar app-bar-wait' : 'app-bar'}
+      >
         <BarButton label={t('rt.back')} icon="back" onPress={goBack} isDisabled={!canBack} />
         <BarButton
           label={t('rt.forward')}
@@ -5477,20 +5554,19 @@ export function Runtime({
               </span>
               {/* Stop this turn — where the turn's own state already sits.
                   Specific accessible name, subdued danger look: it must not
-                  read as a normal secondary action. Only while a turn
-                  actually streams: during the retry's backoff there is
-                  nothing to abort. */}
-              {streaming ? (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="turn-cancel hide-phone text-danger"
-                  aria-label={t('rt.cancelTurn')}
-                  onPress={cancelTurn}
-                >
-                  {t('common.cancel')}
-                </Button>
-              ) : null}
+                  read as a normal secondary action. It stands through the
+                  retry's backoff too (item 122): the waiting re-run is
+                  still this turn, and this is where the user takes it back —
+                  so the name says what THIS moment's press cancels. */}
+              <Button
+                size="sm"
+                variant="outline"
+                className="turn-cancel hide-phone text-danger"
+                aria-label={streaming ? t('rt.cancelTurn') : t('rt.cancelRetry')}
+                onPress={cancelTurn}
+              >
+                {t('common.cancel')}
+              </Button>
             </>
           ) : null}
           {lastUsage !== null ? (
@@ -5606,7 +5682,9 @@ export function Runtime({
       {/* Phones: the bar is too narrow for a status line — a floating pill
           under it carries the same live text so a 15s turn never looks dead,
           and the same Stop control the desktop bar carries. The press-retry's
-          backoff keeps this pill mounted with its "retrying (n/max)" line. */}
+          backoff keeps this pill mounted with its "retrying (n/max)" line —
+          and with the Stop control (item 122): the waiting re-run is still
+          this turn, and the name says what THIS moment's press stops. */}
       {streaming || retryNote !== null ? (
         <div className="turn-status phone-only">
           <span className="flex items-center gap-2" role="status" aria-live="polite">
@@ -5615,17 +5693,15 @@ export function Runtime({
               {retryNote || receiving || status || t('rt.generating')}
             </span>
           </span>
-          {streaming ? (
-            <Button
-              size="sm"
-              variant="outline"
-              className="turn-cancel text-danger"
-              aria-label={t('rt.cancelTurn')}
-              onPress={cancelTurn}
-            >
-              {t('common.cancel')}
-            </Button>
-          ) : null}
+          <Button
+            size="sm"
+            variant="outline"
+            className="turn-cancel text-danger"
+            aria-label={streaming ? t('rt.cancelTurn') : t('rt.cancelRetry')}
+            onPress={cancelTurn}
+          >
+            {t('common.cancel')}
+          </Button>
         </div>
       ) : null}
 

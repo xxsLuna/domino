@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { LLMAnswerStallError, LLMStallError } from '../llm/sse'
+import { TurnCancelledError } from './cancel'
 import { runPressWithRetry, type PressAttemptOutcome } from './pressRetry'
 
 /** A policy with the loud parts stubbed: record attempts and retries. */
@@ -7,15 +8,18 @@ function harness(opts: {
   outcomes: PressAttemptOutcome[]
   laneTakenAtRetry?: boolean
   allowRetry?: boolean
+  retries?: number
 }): {
   attempts: boolean[]
   retries: number
   waited: number[]
+  retryNos: number[]
   events: string[]
   run: () => Promise<PressAttemptOutcome>
 } {
   const attempts: boolean[] = []
   const waited: number[] = []
+  const retryNos: number[] = []
   const events: string[] = []
   let retries = 0
   let n = 0
@@ -26,6 +30,7 @@ function harness(opts: {
       return retries
     },
     waited,
+    retryNos,
     events,
     run: () =>
       runPressWithRetry({
@@ -40,7 +45,9 @@ function harness(opts: {
           events.push('wait')
           if (opts.laneTakenAtRetry) laneFlipped = true
         },
-        onRetryWait: () => {
+        ...(opts.retries === undefined ? {} : { retries: opts.retries }),
+        onRetryWait: (n) => {
+          retryNos.push(n)
           events.push('retryWait')
         },
         onRetry: () => {
@@ -216,5 +223,101 @@ describe('runPressWithRetry', () => {
     expect(await h.run()).toBe('cancelled')
     expect(h.attempts).toEqual([false, true])
     expect(h.retries).toBe(1)
+  })
+
+  it('the granted budget is the policy: retries=N spends exactly N automatic attempts', async () => {
+    // Item 122's policy seam: the loop runs the CALLER's number, so the
+    // "retrying (n/max)" line can never count against a budget the policy
+    // does not honor. All attempts fail; the budget decides the attempt count.
+    const h = harness({ outcomes: ['failed'], retries: 3 })
+    expect(await h.run()).toBe('failed')
+    expect(h.attempts).toEqual([false, true, true, true]) // first + the granted three
+    expect(h.waited).toEqual([700, 700, 700]) // a backoff between each pair
+    expect(h.retryNos).toEqual([1, 2, 3]) // the status counted 1/3, 2/3, 3/3
+    expect(h.retries).toBe(3)
+  })
+
+  it('a zero budget never reaches the backoff', async () => {
+    const h = harness({ outcomes: ['failed'], retries: 0 })
+    expect(await h.run()).toBe('failed')
+    expect(h.attempts).toEqual([false])
+    expect(h.waited).toEqual([])
+    expect(h.events.filter((e) => e === 'retryWait')).toEqual([])
+  })
+
+  it('a stop DURING the backoff kills the pending retry: no attempt starts, cancelled is the outcome', async () => {
+    // Item 122: the Stop click lands while the backoff sleeps. The wait rejects
+    // on the cancel abort (exactly how the runtime's sleep behaves), and the
+    // policy must not start the re-run behind the user's back.
+    const ctl = new AbortController()
+    const events: string[] = []
+    const outcome = await runPressWithRetry({
+      attempt: async () => {
+        events.push('attempt')
+        return 'failed'
+      },
+      delayMs: 700,
+      wait: (_ms, signal) =>
+        new Promise((_resolve, reject) => {
+          events.push('wait')
+          if (signal?.aborted) reject(signal.reason)
+          else signal?.addEventListener('abort', () => reject(signal.reason))
+        }),
+      signal: ctl.signal,
+      onRetryWait: () => {
+        events.push('retryWait')
+        // The user hits Stop at some point during this wait.
+        ctl.abort(new TurnCancelledError())
+      },
+      onRetry: () => events.push('retry'),
+      laneTaken: () => false
+    })
+    expect(outcome).toBe('cancelled') // the stop is its own answer, like a live stop
+    expect(events).toEqual(['attempt', 'retryWait', 'wait']) // the re-run never started
+  })
+
+  it('a stop landing exactly as the backoff fires still stops the retry', async () => {
+    // The race the click can hit: the timer resolves and, in the same turn,
+    // the abort arrives (or just before) — the attempt only runs for a wait
+    // nobody cancelled, so the policy checks the signal once the wait ends.
+    const ctl = new AbortController()
+    const events: string[] = []
+    const outcome = await runPressWithRetry({
+      attempt: async () => {
+        events.push('attempt')
+        return 'failed'
+      },
+      delayMs: 700,
+      wait: async () => {
+        events.push('wait')
+        ctl.abort(new TurnCancelledError()) // the stop lands with the timer
+      },
+      signal: ctl.signal,
+      onRetry: () => events.push('retry'),
+      laneTaken: () => false
+    })
+    expect(outcome).toBe('cancelled')
+    expect(events).toEqual(['attempt', 'wait'])
+  })
+
+  it('a backoff abort that is NOT a user stop returns the failed outcome, never a fake cancel', async () => {
+    // The wait can also die for other reasons (a future lane handover might
+    // abort it): only a USER-cancel reason may report 'cancelled'.
+    const ctl = new AbortController()
+    const outcome = await runPressWithRetry({
+      attempt: async () => 'failed',
+      delayMs: 700,
+      wait: (_ms, signal) =>
+        new Promise((_resolve, reject) => {
+          // Behaves like the runtime's sleep: an already-aborted signal rejects.
+          if (signal?.aborted) reject(signal.reason)
+          else signal?.addEventListener('abort', () => reject(signal.reason))
+        }),
+      signal: ctl.signal,
+      onRetryWait: () => ctl.abort(new DOMException('interrupted', 'AbortError')),
+      onRetry: () => {},
+      laneTaken: () => false
+    })
+    expect(outcome).toBe('failed')
   })
 })
