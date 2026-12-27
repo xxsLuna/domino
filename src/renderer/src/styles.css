@@ -477,6 +477,35 @@
     min-width: 0;
   }
 }
+/* Press-retry wait (item 122 owner review): while a failed press waits out
+   its backoff, this cluster carries the counted note plus its Stop control,
+   and the wait-phase matrix (e2e/retry-chip-width.spec.ts) measured the
+   chip riding fully over the centered composer from 1280px down — 2146px²
+   at 1280x800/ko with the widest two-digit string, worse at 1024 and 768:
+   the composer's right edge sits at half the viewport plus 210px, the
+   right-anchored cluster reaches ~602px left, so under ~1625px wide the two
+   rects intersect whatever the note's exact width. Same mechanism as the
+   low-viewport rule above, only for as long as the wait lasts — at 1600px
+   and up the row is geometrically clean and nothing moves. Below 640px the
+   composer is the phone modal and the pill floats clear of it. */
+@media (min-width: 640px) and (max-width: 1599px) {
+  .app-bar-wait {
+    flex-wrap: wrap;
+    padding-block: 6px;
+    row-gap: 8px;
+  }
+  .app-bar-wait .app-bar-actions {
+    order: 1;
+  }
+  .app-bar-wait .app-bar-edit {
+    position: static;
+    transform: none;
+    order: 2;
+    flex: 0 1 100%;
+    width: auto;
+    min-width: 0;
+  }
+}
 
 .runtime-main {
   flex: 1;

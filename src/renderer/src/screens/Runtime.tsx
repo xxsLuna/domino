@@ -315,6 +315,21 @@ function pressRetryDelayMs(): number {
 }
 
 /**
+ * Test seam for the wait-phase line's layout: force BOTH count numbers to
+ * widen the note to the longest string a two-digit budget would ever type
+ * ("retrying (12/12)") — the shipping budget (one) can never show that
+ * itself, and layout probes must size against the widest future case, not
+ * today's narrowest. An integer ≥ 1 is honoured; anything else keeps the
+ * live numbers. The retry BUDGET is untouched — only the display rides it.
+ */
+/** The forced count from the seam, or undefined to keep the live numbers. */
+function forcedNoteCount(): number | undefined {
+  const forced = (globalThis as { __dominoPressRetryNoteCount?: unknown })
+    .__dominoPressRetryNoteCount
+  return typeof forced === 'number' && Number.isInteger(forced) && forced >= 1 ? forced : undefined
+}
+
+/**
  * The automatic re-runs one failed press gets (the engine's own transient
  * retry is spent inside each attempt). One: enough for a blip, short enough
  * that a real outage still says so within seconds. This constant IS the
@@ -2304,8 +2319,17 @@ export function Runtime({
           retries: PRESS_RETRY_LIMIT,
           wait: (ms, signal) => sleep(ms, signal),
           signal: retryAbort.signal,
-          onRetryWait: (n) =>
-            setRetryNote(t('rt.retryingCount', { n, max: PRESS_RETRY_LIMIT })),
+          onRetryWait: (n) => {
+            // Default: the live pass over the budget ("1/1"); the seam forces
+            // both numbers ("12/12") so layout probes see the widest case.
+            const forced = forcedNoteCount()
+            setRetryNote(
+              t('rt.retryingCount', {
+                n: forced ?? n,
+                max: forced ?? PRESS_RETRY_LIMIT
+              })
+            )
+          },
           onRetry: () => {
             turnMetrics.record('pressRetries')
           },
@@ -5428,7 +5452,14 @@ export function Runtime({
           <div className="render-gauge-fill" style={{ width: `${progress}%` }} />
         </div>
       ) : null}
-      <header className="app-bar">
+      {/* The press-retry wait line and its Stop crowd the centered composer
+          at most widths (measured case-by-case in e2e/retry-chip-width.spec.ts),
+          so while waiting the CSS stacking rule under `.app-bar-wait` gives
+          the composer its own bar row; at rest or streaming, the bar keeps
+          its single-row layout. */}
+      <header
+        className={retryNote !== null && !streaming ? 'app-bar app-bar-wait' : 'app-bar'}
+      >
         <BarButton label={t('rt.back')} icon="back" onPress={goBack} isDisabled={!canBack} />
         <BarButton
           label={t('rt.forward')}
