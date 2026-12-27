@@ -33,19 +33,22 @@ public class DominoExportPlugin extends Plugin {
 
     @PluginMethod
     public void chmod(PluginCall call) {
-        File target = guarded(call.getString("path"));
-        if (target == null) {
-            call.reject("CHMOD_FAIL:path outside exports/");
-            return;
-        }
         Integer mode = call.getInt("mode");
         if (mode == null || mode < 0 || mode > 07777) {
             call.reject("CHMOD_FAIL:bad mode");
             return;
         }
+        // One path rule for every chmod this plugin answers (#129): the call
+        // takes the same guarded() + Os.chmod route as the static seam and the
+        // device measurement — the wrapper's own copy of the logic is gone, so
+        // a rule can never change on only one of the two paths again. The
+        // refusal words are the wrapper's own: which step said no stays
+        // readable from the console.
         try {
-            Os.chmod(target.getAbsolutePath(), mode);
+            securePath(getContext(), call.getString("path"), mode);
             call.resolve();
+        } catch (IllegalArgumentException outside) {
+            call.reject("CHMOD_FAIL:path outside exports/");
         } catch (ErrnoException e) {
             call.reject("CHMOD_FAIL:" + e.getMessage());
         }
@@ -90,20 +93,19 @@ public class DominoExportPlugin extends Plugin {
 
     /**
      * The call's exports-relative `path` resolved inside filesDir/exports/,
-     * or null when it is not one: textual rules first (relative, under
-     * "exports", no ".."), then the canonical form — a link that resolves
-     * out of the tree fails here and never gets chmodded through its target.
+     * or null when it is not one: the textual rule first (ExportPaths —
+     * relative, under "exports", and no path segment that IS ".."; a name
+     * merely CONTAINING dots like "a..b.domino" is an ordinary file), then
+     * the canonical form — a link that resolves out of the tree fails here
+     * and never gets chmodded through its target.
      */
     private static File guarded(Context ctx, String raw) {
-        if (raw == null || raw.startsWith("/") || raw.contains("..")) {
-            return null;
-        }
-        boolean isRoot = raw.equals("exports");
-        if (!isRoot && !raw.startsWith("exports/")) {
+        String rel = ExportPaths.exportsRelative(raw);
+        if (rel == null) {
             return null;
         }
         File root = new File(ctx.getFilesDir(), "exports");
-        File target = isRoot ? root : new File(root, raw.substring("exports/".length()));
+        File target = rel.isEmpty() ? root : new File(root, rel);
         try {
             String canonical = target.getCanonicalPath();
             String rootCanonical = root.getCanonicalPath();

@@ -4,7 +4,7 @@ import type { HistoryEntry } from '@core/session/session'
  * The history drawer's view over the session stack: a local search filter
  * and the pin partition. Pure and storage-free — the drawer holds rows from
  * the SessionStore already newest-first, the query is typed locally, and
- * pinned moments are a set of timestamps this module only consults (their
+ * pinned moments are a set of entry ids this module only consults (their
  * persistence lives in prefs). Both operations preserve order: filtering
  * drops rows, pinning floats a row to the top of what remains.
  */
@@ -35,10 +35,10 @@ export function matchesHistoryQuery(entry: HistoryEntry, query: string): boolean
 export function displayHistory(
   entries: HistoryEntry[],
   query: string,
-  pinned: ReadonlySet<number>
+  pinned: ReadonlySet<string>
 ): HistoryEntry[] {
   const matched = entries.filter((e) => matchesHistoryQuery(e, query))
-  const top = matched.filter((e) => pinned.has(e.at))
-  const rest = matched.filter((e) => !pinned.has(e.at))
+  const top = matched.filter((e) => pinned.has(e.id))
+  const rest = matched.filter((e) => !pinned.has(e.id))
   return [...top, ...rest]
 }

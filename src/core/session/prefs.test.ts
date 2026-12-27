@@ -135,26 +135,48 @@ describe('history pins', () => {
 
   it('round-trips and survives a restart (fresh reader over the same store)', async () => {
     const s = memory()
-    await saveHistoryPins(s, 'app', true, [120, 60, 90])
+    await saveHistoryPins(s, 'app', true, ['120-0', '60-0', '90-0'])
     // A restart: the app re-opens the storage and reads the pins back.
     const reopened: KeyValueStorage = {
       get: (k) => s.get(k),
       set: (k, v) => s.set(k, v),
       remove: (k) => s.remove(k)
     }
-    expect(await loadHistoryPins(reopened, 'app', true)).toEqual([60, 90, 120])
+    expect(await loadHistoryPins(reopened, 'app', true)).toEqual(['60-0', '90-0', '120-0'])
+  })
+
+  it('a same-millisecond pair stays two pins, in collision order', async () => {
+    const s = memory()
+    await saveHistoryPins(s, 'app', false, ['7-1', '7-0'])
+    expect(await loadHistoryPins(s, 'app', false)).toEqual(['7-0', '7-1'])
+  })
+
+  it('orders by the moment, not by the string: 9 sorts before 10', async () => {
+    const s = memory()
+    await saveHistoryPins(s, 'app', false, ['10-0', '9-0'])
+    expect(await loadHistoryPins(s, 'app', false)).toEqual(['9-0', '10-0'])
+  })
+
+  it('migrates the pre-#129 bare-`at` pins to the `<at>-0` ids they name', async () => {
+    const s = memory()
+    // What an older build stored: plain timestamps, one per pinned moment.
+    s.data.set(historyPinsKey('app', false), JSON.stringify([120, '7-1', 60, 3.5, 'two', null]))
+    expect(await loadHistoryPins(s, 'app', false)).toEqual(['120-0', '7-1', '60-0'])
+    // Saving migrates too: the old format never gets rewritten back.
+    await saveHistoryPins(s, 'app', true, [42, '42-1'])
+    expect(s.data.get(historyPinsKey('app', true))).toBe('["42-0","42-1"]')
   })
 
   it('keeps the auth partitions apart, exactly like the history stack', async () => {
     const s = memory()
-    await saveHistoryPins(s, 'app', true, [7])
+    await saveHistoryPins(s, 'app', true, ['7-0'])
     expect(await loadHistoryPins(s, 'app', false)).toEqual([])
     expect(await loadHistoryPins(s, 'other', true)).toEqual([])
   })
 
   it('leaves no key behind once the last pin is gone', async () => {
     const s = memory()
-    await saveHistoryPins(s, 'app', false, [5])
+    await saveHistoryPins(s, 'app', false, ['5-0'])
     expect(s.data.has(historyPinsKey('app', false))).toBe(true)
     await saveHistoryPins(s, 'app', false, [])
     expect(s.data.has(historyPinsKey('app', false))).toBe(false)
@@ -162,15 +184,22 @@ describe('history pins', () => {
 
   it('dedupes, drops junk and caps the set by dropping the oldest pins', async () => {
     const s = memory()
-    const many = Array.from({ length: MAX_HISTORY_PINS + 5 }, (_, i) => i + 1)
-    await saveHistoryPins(s, 'app', false, [...many, ...many, 3.5, Number.NaN, 'x' as unknown as number])
+    const many = Array.from({ length: MAX_HISTORY_PINS + 5 }, (_, i) => `${i + 1}-0`)
+    await saveHistoryPins(s, 'app', false, [
+      ...many,
+      ...many,
+      3.5,
+      Number.NaN,
+      'x' as unknown as string,
+      '99-9'
+    ])
     const pins = await loadHistoryPins(s, 'app', false)
-    expect(pins).toEqual(many.slice(-MAX_HISTORY_PINS))
+    expect(pins).toEqual([...many.slice(-MAX_HISTORY_PINS + 1), '99-9'])
   })
 
   it('tolerates a hand-edited list with junk items', async () => {
     const s = memory()
     s.data.set(historyPinsKey('app', true), JSON.stringify([1, 'two', null, 2.5, 3]))
-    expect(await loadHistoryPins(s, 'app', true)).toEqual([1, 3])
+    expect(await loadHistoryPins(s, 'app', true)).toEqual(['1-0', '3-0'])
   })
 })

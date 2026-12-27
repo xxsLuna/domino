@@ -251,6 +251,30 @@ describe('saveDominoFile on Android', () => {
     expect(warns).not.toContain('board export') // contents stay out of the log
   })
 
+  it('the share=ok line reports the cleanup the delete ACTUALLY did (#129)', async () => {
+    // `cleanup=deleted` used to print BEFORE the unlink — so a failed
+    // unlink still logged a deletion that never happened, and the sweep's
+    // leftover looked like a phantom in the log. The line now follows the
+    // unlink and says which way it went.
+    await saveDominoFile('NotesBoard', TEXT)
+    const infos = (console.info as ReturnType<typeof vi.fn>).mock.calls.flat().join('\n')
+    expect(infos).toContain('share=ok dir=exports')
+    expect(infos).toContain('cleanup=deleted')
+    const deleteOrder = mocks.fs.deleteFile.mock.invocationCallOrder[0]
+    const logOrder = (console.info as ReturnType<typeof vi.fn>).mock.invocationCallOrder.at(-1)!
+    expect(logOrder, 'the line lands after the unlink').toBeGreaterThan(deleteOrder)
+
+    // A failed unlink is honest now: no deletion is claimed, the leftover
+    // is named, and the save itself still resolves — the share succeeded.
+    mocks.fs.deleteFile.mockRejectedValueOnce(new Error('EBUSY: resource busy'))
+    await expect(saveDominoFile('NotesBoard', TEXT)).resolves.toBeUndefined()
+    const after = (console.info as ReturnType<typeof vi.fn>).mock.calls.flat().join('\n')
+    const second = after.slice(infos.length)
+    expect(second).not.toContain('cleanup=deleted')
+    expect(second).toContain('cleanup=left')
+    expect(second).toContain('EBUSY')
+  })
+
   it('clips a runaway error message out of the banner', async () => {
     mocks.share.share.mockRejectedValue(new Error('x'.repeat(500)))
     const err = await saveDominoFile('NotesBoard', TEXT).catch((e: unknown) => e)

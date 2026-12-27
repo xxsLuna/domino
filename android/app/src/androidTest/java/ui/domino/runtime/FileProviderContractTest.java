@@ -243,6 +243,7 @@ public class FileProviderContractTest {
         File exports = new File(ctx.getFilesDir(), "exports");
         assertTrue(exports.isDirectory() || exports.mkdirs());
         File domino = putAt(new File(exports, "ChmodProbe.domino"), "title: chmod");
+        File dotted = putAt(new File(exports, "Notes..Board.domino"), "title: dots");
         try {
             android.system.Os.chmod(exports.getAbsolutePath(), 0777);
             android.system.Os.chmod(domino.getAbsolutePath(), 0666);
@@ -254,14 +255,26 @@ public class FileProviderContractTest {
                 0700, android.system.Os.stat(exports.getAbsolutePath()).st_mode & 0777);
             assertEquals("the plugin call pins the export at 0600",
                 0600, android.system.Os.stat(domino.getAbsolutePath()).st_mode & 0777);
+            // #129: an ordinary name that merely CONTAINS ".." pins like any
+            // other — the guard refuses escape segments, not two dots.
+            DominoExportPlugin.securePath(ctx, "exports/Notes..Board.domino", 0600);
+            assertEquals("a name carrying dots still gets its 0600",
+                0600, android.system.Os.stat(dotted.getAbsolutePath()).st_mode & 0777);
             try {
                 DominoExportPlugin.securePath(ctx, "../shared", 0600);
                 fail("a path leaving exports/ must be refused");
             } catch (IllegalArgumentException expected) {
                 /* the guard's exact refusal, on device */
             }
+            try {
+                DominoExportPlugin.securePath(ctx, "exports/sub/../secret.domino", 0600);
+                fail("a segment traversal must be refused too");
+            } catch (IllegalArgumentException expected) {
+                /* segment ".." escapes whatever the resolved name looks like */
+            }
         } finally {
             domino.delete();
+            dotted.delete();
         }
     }
 

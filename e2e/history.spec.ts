@@ -139,4 +139,75 @@ test.describe('screen history drawer', () => {
     })
     await expect(firstRestored.locator('.history-pin')).toHaveAttribute('aria-pressed', 'true')
   })
+
+  test('signing out under the open drawer reloads the other auth state\'s pins', async ({
+    page,
+    request
+  }) => {
+    // The #129 follow-up: the drawer reads the pins of the auth partition it
+    // shows. When the auth state flips WHILE the drawer is open, that read
+    // must re-run — the unfixed drawer kept showing the partition it had
+    // opened with until it was closed and reopened.
+    await seedMockLlm(page)
+    await openExample(page)
+
+    // Signed out: pin the 'Sign in' moment, then close and sign in.
+    await page.getByRole('button', { name: '화면 히스토리' }).click()
+    const panel = page.locator('.history-panel.is-open')
+    await expect(panel).toBeVisible()
+    await panel.locator('.history-row').last().locator('.history-pin').click()
+    await expect(
+      panel.locator('.history-row').last().locator('.history-pin')
+    ).toHaveAttribute('aria-pressed', 'true')
+    await page.keyboard.press('Escape')
+    // Wait for the panel ELEMENT (class-agnostic) to actually hide — the
+    // close transition delays `visibility: hidden` by 0.22s, and the
+    // slide-off-screen keeps a bounding box until then.
+    await expect(page.locator('.history-panel')).toBeHidden()
+    // The closed drawer keeps its (hidden) rows in the DOM, and this stack's
+    // row is itself named 'Sign in' — so the shared helper's generic name
+    // would be ambiguous here. Sign in scoped to the only VISIBLE button.
+    await page.getByLabel('Email').fill('user@mail.com')
+    await page.getByLabel('Password').fill('wrongpw1')
+    await page.locator('button:visible', { hasText: 'Sign in' }).click()
+    await expect(page.getByRole('heading', { name: 'Dashboard', exact: true })).toBeVisible({
+      timeout: 20_000
+    })
+    await expect(page.locator('.render-gauge')).toHaveCount(0, { timeout: 20_000 })
+    await submitEdit(page, request, 'tweak the dashboard wording')
+
+    // Signed in, reopen: the signed-out pin does not show through the
+    // partition line. Pin the edit row — now THIS partition has a pin, and
+    // the drawer stays open for the sign-out below.
+    await page.getByRole('button', { name: '화면 히스토리' }).click()
+    await expect(panel.locator('.history-pin[aria-pressed="true"]')).toHaveCount(0)
+    await panel.locator('.history-row').first().locator('.history-pin').click()
+    await expect(panel.locator('.history-pin[aria-pressed="true"]')).toHaveCount(1)
+
+    // Sign out UNDER the drawer. The mock puts its logout button on the
+    // Settings page, so walk the app there first — the drawer never closes.
+    // The scrim takes real pointer events, so every press is dispatched to
+    // the button itself (a programmatic click is a press the runtime sees).
+    await page.getByRole('button', { name: 'Settings', exact: true }).evaluate((el) => (el as HTMLElement).click())
+    await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible({
+      timeout: 20_000
+    })
+    await page.getByRole('button', { name: 'Sign out', exact: true }).evaluate((el) => (el as HTMLElement).click())
+    const confirm = page.getByRole('alertdialog').filter({ hasText: 'Sign out of ExampleCRM?' })
+    await expect(confirm).toBeVisible()
+    await confirm.getByRole('button', { name: 'Sign out' }).evaluate((el) => (el as HTMLElement).click())
+    await expect(page.getByRole('heading', { name: 'Sign in to ExampleCRM', exact: true })).toBeVisible({
+      timeout: 20_000
+    })
+    await expect(page.locator('.render-gauge')).toHaveCount(0, { timeout: 20_000 })
+
+    // The drawer never closed — and it now shows the signed-out partition:
+    // the pinned 'Sign in' moment floats on top, pinned. Before the fix the
+    // pin set still held the (now forgotten) signed-in edit moment, so
+    // nothing in this stack read as pinned.
+    await expect(panel.locator('.history-pin[aria-pressed="true"]')).toHaveCount(1)
+    await expect(
+      panel.locator('.history-row').first().locator('.history-item')
+    ).toContainText('Sign in')
+  })
 })

@@ -40,6 +40,15 @@ const KINDS: ReadonlySet<string> = new Set<HistoryKind>([
 ])
 
 export interface Snapshot {
+  /**
+   * Stable identity of this moment, minted once at push time: `<at>-<n>`,
+   * where `n` counts collisions INSIDE the millisecond. `at` alone is not
+   * unique — two renders in the same millisecond share it — and the drawer's
+   * pins key on this id, so one pin can never claim two moments (#129).
+   * Persisted (StoredMoment.i); a stack saved before ids existed is
+   * re-identified on load, oldest first, under the same scheme.
+   */
+  id: string
   spec: UiSpec
   at: number
   kind: HistoryKind
@@ -63,6 +72,8 @@ export interface Snapshot {
 
 /** One row of the history panel / the agent's injected screen-history line. */
 export interface HistoryEntry {
+  /** Snapshot.id — the pin identity (index and at alone are not unique). */
+  id: string
   index: number
   pageId: string
   label: string
@@ -128,6 +139,19 @@ export function dominoIdOfHistoryKey(key: string): string {
 
 const historyOwner = (key: string): string => `history:${key}`
 
+/**
+ * The next free moment id for `at`: `<at>-<n>` for the smallest `n` not yet
+ * taken. One mint rule, shared by live pushes and by the load-time backfill
+ * of pre-id payloads — the same stack always re-identifies the same way.
+ */
+function mintId(at: number, used: Set<string>): string {
+  let n = 0
+  while (used.has(`${at}-${n}`)) n++
+  const id = `${at}-${n}`
+  used.add(id)
+  return id
+}
+
 interface StoredMoment {
   page: string
   /** Index into the payload's `refSets` — consecutive moments mostly share one app. */
@@ -136,6 +160,8 @@ interface StoredMoment {
   kind: HistoryKind
   label: string
   at: number
+  /** Snapshot.id; absent on payloads saved before ids existed (load re-mints). */
+  i?: string
   note?: string
   /** Snapshot.dataKey. */
   dk?: string
@@ -188,9 +214,11 @@ export class SessionStore {
   push(spec: UiSpec, meta?: Partial<SnapshotMeta>): void {
     this.stack.splice(this.idx + 1)
     const page = spec.pages.find((p) => p.id === spec.page)
+    const at = Date.now()
     this.stack.push({
+      id: mintId(at, new Set(this.stack.map((s) => s.id))),
       spec,
-      at: Date.now(),
+      at,
       kind: meta?.kind ?? 'action',
       label: meta?.label ?? page?.name ?? spec.page,
       ...(meta?.note !== undefined ? { note: meta.note } : {}),
@@ -217,6 +245,7 @@ export class SessionStore {
     const prev = this.stack[index]
     const page = spec.pages.find((p) => p.id === spec.page)
     const next: Snapshot = {
+      id: prev.id,
       spec,
       at: prev.at,
       kind: meta?.kind ?? prev.kind,
@@ -267,6 +296,7 @@ export class SessionStore {
   /** Every moment in order, with the panel's labels and the current marker. */
   entries(): HistoryEntry[] {
     return this.stack.map((s, i) => ({
+      id: s.id,
       index: i,
       pageId: s.spec.page,
       label: s.label,
@@ -337,9 +367,16 @@ export class SessionStore {
     const refSets = Array.isArray(parsed.refSets) ? parsed.refSets.map(validRefs) : []
     const kept: Snapshot[] = []
     let idx = -1
+    const usedIds = new Set<string>()
     source.forEach((item, i) => {
       const snap = version === 2 ? momentFromRefs(item, refSets, pages) : momentFromLegacy(item)
       if (!snap) return
+      // A payload from before ids (or a hand-duplicated one): oldest first,
+      // every moment gets a minted id under the push rule — the pins of the
+      // old build named the bare `at`, which loadHistoryPins migrates to the
+      // first id minted at that millisecond (`<at>-0`).
+      if (!snap.id || usedIds.has(snap.id)) snap.id = mintId(snap.at, usedIds)
+      else usedIds.add(snap.id)
       kept.push(snap)
       if (i <= wantIdx) idx = kept.length - 1
     })
@@ -451,6 +488,7 @@ export class SessionStore {
           kind: s.kind,
           label: s.label,
           at: s.at,
+          ...(s.id ? { i: s.id } : {}),
           ...(s.note !== undefined ? { note: s.note } : {}),
           ...(s.dataKey !== undefined ? { dk: s.dataKey } : {}),
           ...(s.recordLanding ? { rl: 1 as const } : {})
@@ -548,6 +586,8 @@ function metaOf(s: Record<string, unknown>): Omit<Snapshot, 'spec'> | null {
     kind: s.kind as HistoryKind,
     label: s.label,
     at: typeof s.at === 'number' ? s.at : 0,
+    // '' = stored before ids; load() mints a real one in stack order.
+    id: typeof s.i === 'string' ? s.i : '',
     ...(typeof s.note === 'string' ? { note: s.note } : {}),
     ...(typeof s.dk === 'string' ? { dataKey: s.dk } : {}),
     ...(s.rl === 1 || s.recordLanding === true ? { recordLanding: true } : {})
